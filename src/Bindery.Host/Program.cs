@@ -81,6 +81,7 @@ builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddScoped<CatalogService>();
 builder.Services.AddScoped<ReadProgressService>();
 builder.Services.AddScoped<DownloadService>();
+builder.Services.AddScoped<UpdateHealth>();
 builder.Services.AddScoped<DownloadRunner>();
 builder.Services.AddScoped<BookIndexer>();
 builder.Services.AddScoped<LibraryScanner>();

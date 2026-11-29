@@ -82,6 +82,11 @@
             </p>
         }
 
+        @if (Model.ScheduleNote is { } scheduleNote)
+        {
+            <p class="field-help">@scheduleNote</p>
+        }
+
         @if (book.Tags.AsList().Count > 0)
         {
             <ul class="tag-strip">
