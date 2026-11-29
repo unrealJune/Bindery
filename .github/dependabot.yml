@@ -131,6 +131,14 @@ updates:
           - minor
           - patch
 
+  - package-ecosystem: pip
+    directory: /plugins/annas-archive
+    schedule:
+      interval: weekly
+    labels: [dependencies, plugin/annas-archive]
+    commit-message:
+      prefix: 'plugin(annas-archive)'
+
   # ---------------------------------------------------------------- images
 
   - package-ecosystem: docker
@@ -196,6 +204,14 @@ updates:
       - plugin/wpserial
     commit-message:
       prefix: 'plugin(wpserial)'
+
+  - package-ecosystem: docker
+    directory: /plugins/annas-archive
+    schedule:
+      interval: weekly
+    labels: [dependencies, plugin/annas-archive]
+    commit-message:
+      prefix: 'plugin(annas-archive)'
 
   # ---------------------------------------------------------------- CI
 
