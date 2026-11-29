@@ -26,6 +26,11 @@ serial's landing page, table of contents, or any chapter, and it follows the tab
 contents and "Next Chapter" links into one EPUB, password-protected chapters included. No
 Royal Road (or its Cloudflare wall) in the way.
 
+The optional [Anna's Archive plugin](plugins/annas-archive/) adds EPUB and PDF results to
+**Search** and accepts `/md5/` record links in **Intake**. Each reader sets their own
+member fast-download key in **Settings**. See the plugin guide to enable it in Compose
+or Helm; existing installations don't send search terms to the archive by default.
+
 ## Your public library, too
 
 Plugins can also speak **library circulation**: search your public library, place holds on
@@ -195,8 +200,8 @@ Requires a stable .NET 10 SDK; the repo targets the supported `net10.0` LTS line
 `global.json` keeps local builds on .NET 10, matching CI and the Docker images.
 
 Dependabot updates allowed by `.github/dependabot.yml` are automatically squash-merged
-after all five required CI checks pass: `build-test`, `plugin-conformance`,
-`hedgerow-conformance`, `bibliocommons-conformance`, and `wpserial-conformance`. Keep these checks required in
+after required CI checks pass: `build-test`, `plugin-conformance`, `hedgerow-conformance`,
+`bibliocommons-conformance`, `wpserial-conformance`, and `annas-archive-conformance`. Keep these checks required in
 the `main` branch protection rule; enabling auto-merge alone does not gate merges on CI.
 After a tested Dependabot head merges, automation dispatches main's CI and image
 publication workflows explicitly, since bot-token merges do not trigger push workflows.

@@ -42,6 +42,7 @@ plugins/fanficfare/         Reference plugin: FastAPI service + Dockerfile
 plugins/hedgerow/           Royal Road + Discord serial reconciler (sandboxed UI, notify)
 plugins/bibliocommons/      Library circulation (protocol §3.8): SPL, KCLS, any BiblioCommons
 plugins/wpserial/           WordPress-hosted web serials: TOC + Next-link crawl, stdlib-only
+plugins/annas-archive/      Opt-in archive search and member downloads; per-person key
 docs/CIRCULATION.md         Hold/loan lifecycle and the notification subsystem
 deploy/helm/bindery/        Helm chart — also the plugin install mechanism
 deploy/docker-compose.yml   Local dev, mirrors the chart's shape

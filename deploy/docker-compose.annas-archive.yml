@@ -1,0 +1,23 @@
+# Add with -f after docker-compose.yml to opt this installation into archive search.
+services:
+  bindery:
+    depends_on:
+      annas-archive:
+        condition: service_healthy
+    environment:
+      Bindery__Plugins__Registry__4__Name: annas-archive
+      Bindery__Plugins__Registry__4__BaseUrl: http://annas-archive:8080
+      Bindery__Plugins__Registry__4__Enabled: "true"
+
+  annas-archive:
+    build:
+      context: ../plugins/annas-archive
+    image: bindery-plugin-annas-archive:dev
+    environment:
+      BINDERY_PLUGIN_TOKEN: dev-plugin-token
+    read_only: true
+    volumes:
+      - annas-archive-work:/work
+
+volumes:
+  annas-archive-work:

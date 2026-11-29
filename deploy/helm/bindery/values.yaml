@@ -252,6 +252,18 @@ plugins:
       storageClass: ""
       existingClaim: ""
 
+  # Opt in to sending unified-search queries to the archive. Member keys are per person
+  # in Bindery Settings, never in values. /work is scratch; no PVC is needed.
+  - name: annas-archive
+    enabled: false
+    mode: sidecar
+    image: ghcr.io/OWNER/bindery-plugin-annas-archive:0.1.0
+    port: 8084
+    resources:
+      limits:
+        memory: 256Mi
+    configSecret: ""
+
 nodeSelector: {}
 tolerations: []
 affinity: {}
