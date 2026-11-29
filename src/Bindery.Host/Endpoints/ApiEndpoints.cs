@@ -171,6 +171,47 @@ public static class ApiEndpoints
             return problem is null ? Results.NoContent() : Results.BadRequest(new { error = problem });
         });
 
+        // ------------------------------------------------------------ supplements (protocol 3.9)
+
+        api.MapGet("/books/{id:guid}/supplements", async (
+            Guid id, BookSources sources, ShelfService shelves, ClaimsPrincipal user, CancellationToken ct) =>
+        {
+            var owner = Identity.SubjectOf(user);
+            return await shelves.HasAsync(id, owner, ct)
+                ? Results.Ok(await sources.SupplementsAsync(owner, id, ct))
+                : Results.NotFound();
+        });
+
+        // auto | on | off for one supplement on one book. Like following a source, the change
+        // re-fetches by default so the files reflect it; ?fetch=false only records it.
+        api.MapPut("/books/{id:guid}/supplements/{plugin}", async (
+            Guid id,
+            string plugin,
+            [FromBody] SupplementModeRequest request,
+            bool? fetch,
+            BookSources sources,
+            DownloadService downloads,
+            ClaimsPrincipal user,
+            CancellationToken ct) =>
+        {
+            var problem = await sources.SetSupplementModeAsync(Identity.SubjectOf(user), id, plugin, request.Mode, ct);
+
+            if (problem is not null)
+            {
+                return Results.BadRequest(new { error = problem });
+            }
+
+            if (fetch == false)
+            {
+                return Results.NoContent();
+            }
+
+            var queued = await downloads.EnqueueUpdateAsync(id, user.Identity?.Name, ct, Identity.SubjectOf(user));
+            return queued.Accepted
+                ? Results.Accepted($"/api/downloads/{queued.Job!.Id}", JobView.From(queued.Job))
+                : Results.BadRequest(new { error = queued.Problem });
+        });
+
         api.MapGet("/books/{id:guid}/duplicates", async (
             Guid id, BookSources sources, ShelfService shelves, ClaimsPrincipal user, CancellationToken ct) =>
         {
@@ -268,6 +309,9 @@ public static class ApiEndpoints
 }
 
 public sealed record EnqueueRequest(string Url, string? Plugin);
+
+/// <summary>Body of <c>PUT /api/books/{id}/supplements/{plugin}</c>: <c>auto</c>, <c>on</c>, or <c>off</c>.</summary>
+public sealed record SupplementModeRequest(string Mode);
 
 public sealed record AddSourceRequest(string Url, string? Plugin, bool Follow);
 

@@ -31,6 +31,9 @@ public sealed class BookModel(
     /// <summary>Other books on this person's shelf that look like this same work.</summary>
     public IReadOnlyList<DuplicateView> Duplicates { get; private set; } = [];
 
+    /// <summary>Supplement plugins (protocol §3.9) and what each does to this book.</summary>
+    public IReadOnlyList<SupplementView> Supplements { get; private set; } = [];
+
     /// <summary>The rest of this person's shelf, for merging one identity did not suggest.</summary>
     public IReadOnlyList<(Guid Id, string Title, string AuthorLine)> Shelf { get; private set; } = [];
 
@@ -53,7 +56,8 @@ public sealed class BookModel(
         Sources = await bookSources.ListAsync(owner, id, cancellationToken);
         Duplicates = await bookSources.DuplicatesAsync(owner, id, cancellationToken);
         Shelf = [.. (await bookSources.ShelfAsync(owner, cancellationToken)).Where(entry => entry.Id != id)];
-        Downloaders = [.. registry.Usable.OrderBy(plugin => plugin.DisplayName, StringComparer.OrdinalIgnoreCase)];
+        Downloaders = [.. registry.Usable.Where(plugin => !plugin.IsSupplementOnly).OrderBy(plugin => plugin.DisplayName, StringComparer.OrdinalIgnoreCase)];
+        Supplements = await bookSources.SupplementsAsync(owner, id, cancellationToken);
 
         return Page();
     }
@@ -112,6 +116,29 @@ public sealed class BookModel(
             id, sourceId, follow: false, User.Identity?.Name, cancellationToken, Identity.SubjectOf(User));
 
         return Queued(id, result, "Fetching that source into this book.");
+    }
+
+    /// <summary>
+    /// Sets a supplement to automatic, always on, or off for this book, then re-fetches so the
+    /// files reflect it.
+    /// </summary>
+    public async Task<IActionResult> OnPostSupplementAsync(Guid id, string plugin, string mode, CancellationToken cancellationToken)
+    {
+        var problem = await bookSources.SetSupplementModeAsync(Identity.SubjectOf(User), id, plugin ?? string.Empty, mode, cancellationToken);
+
+        if (problem is not null)
+        {
+            TempData["Notice"] = problem;
+            return RedirectToPage(new { id });
+        }
+
+        var result = await downloads.EnqueueUpdateAsync(id, User.Identity?.Name, cancellationToken, Identity.SubjectOf(User));
+        return Queued(id, result, mode switch
+        {
+            "on" => "Supplement turned on for this book. Fetching it again now.",
+            "off" => "Supplement turned off for this book. Fetching it again without it.",
+            _ => "Supplement set to automatic. Fetching it again now."
+        });
     }
 
     public async Task<IActionResult> OnPostRemoveSourceAsync(Guid id, int sourceId, CancellationToken cancellationToken)

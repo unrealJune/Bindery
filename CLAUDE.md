@@ -39,7 +39,7 @@ src/Bindery.Host/       C#  — ASP.NET Core: OPDS endpoints, JSON API, Razor UI
 tests/Bindery.Core.Tests/   F# unit tests
 tests/conformance/          Python black-box suite any plugin image must pass
 plugins/fanficfare/         Reference plugin: FastAPI service + Dockerfile
-plugins/hedgerow/           Royal Road + Discord serial reconciler (sandboxed UI, notify)
+plugins/hedgerow/           Discord advance-copy supplement (§3.9; sandboxed UI, notify)
 plugins/bibliocommons/      Library circulation (protocol §3.8): SPL, KCLS, any BiblioCommons
 plugins/wpserial/           WordPress-hosted web serials: TOC + Next-link crawl, stdlib-only
 docs/CIRCULATION.md         Hold/loan lifecycle and the notification subsystem
@@ -76,7 +76,8 @@ Plugin conformance (works against any plugin image, Bindery not required):
 python tests/conformance/run.py --base-url http://localhost:8080
 ```
 
-Hedgerow's chapter parser and store are stdlib-only and unit tested without the container:
+Hedgerow's chapter parser, store, and supplement merge are stdlib-only and unit tested
+without the container:
 
 ```bash
 cd plugins/hedgerow && python -m unittest discover -s tests -t .
@@ -217,6 +218,20 @@ the strictest about it: a library card is a person's.
   messages enqueues through `NotificationService.EnqueueAsync` and adds its categories to
   `NotificationCategories`. Message text is plain, and subjects are single-line — titles
   come from library data, and a newline in a mail header is header injection.
+
+## Supplements
+
+A supplement (protocol §3.9) adds to a book another plugin downloaded; Hedgerow is one.
+
+- **Which supplements run is `Bindery.Core.Routing.supplements`.** Per-book modes (`auto` /
+  `on` / `off`) live in `BookSupplements` and the sidecar's `supplements`; change them only
+  through `BookSources.SetSupplementModeAsync`, which writes both.
+- **A supplement that shaped the current files and cannot run now fails the job.** Filing
+  the bare base would silently strip what it added. Anywhere else, failing is a warning.
+- **A supplement never changes a book's identity.** `Protocol.Supplement.overlay` keeps the
+  primary's `sourceId`/`sourceUrl`; do not "fix" that in C#.
+- **A supplement is never a downloader.** Its `supplement.matches` must not feed routing,
+  and a supplement-only plugin stays out of routing menus (`PluginDescriptor.IsSupplementOnly`).
 
 ## Book identity and sources
 

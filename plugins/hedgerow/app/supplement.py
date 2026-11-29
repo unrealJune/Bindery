@@ -1,0 +1,86 @@
+"""Adding Discord's advance chapters to a book another plugin fetched (protocol §3.9).
+
+Hedgerow is a supplement, not a downloader. Bindery routes the serial to whichever plugin
+reads its site — the WordPress serials plugin for hungryshedgerow.net, FanFicFare for Royal
+Road when Royal Road lets it in — and hands that plugin's EPUB here. This module is what
+happens next, and it is the same merge Hedgerow always did; only where the base comes from
+changed:
+
+1. Find the work the base belongs to, by URL and never by title.
+2. Ingest the base's chapters with first-seen precedence, so an advance copy that arrived
+   first keeps its place and the site's later copy of the same chapter is dropped.
+3. Reconcile everything held for the work into one order and write the book.
+
+Pure and synchronous, against the store and two file paths, so it is tested without the
+HTTP layer.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Optional
+
+from . import epub, merge
+from .store import SOURCE_BASE, Store, Work
+
+log = logging.getLogger("bindery.hedgerow")
+
+
+@dataclass
+class Result:
+    work: Work
+    new_chapters: int
+    total_chapters: int
+
+
+def apply(store: Store, base_path: str, out_path: str, *, url: str, metadata: dict) -> Optional[Result]:
+    """Merge the base at `base_path` into its work and write the book to `out_path`.
+
+    None when the base names no work Hedgerow tracks — the protocol's `unchanged`: Bindery
+    files the base as it is. A work is recognised by the job's URL, the primary's
+    `sourceUrl`, or any URL linked to it (`link` action, or a previous supplement).
+    """
+    source_url = (metadata.get("sourceUrl") or "").strip() or None
+    work = store.find_work_by_urls([url, source_url])
+    if work is None:
+        return None
+
+    # The URLs Bindery knows this book by, so the next handover and every change hint find
+    # it without anyone linking it again.
+    store.add_urls(work.id, [url, source_url])
+    store.set_bindery_url(work.id, source_url or url)
+
+    authors = metadata.get("authors") or []
+    store.update_work(work.id, title=(metadata.get("title") or "").strip() or None,
+                      author=str(authors[0]).strip() if authors else None)
+
+    new_count = 0
+    for chapter in epub.read_chapters(base_path):
+        arc, part = merge.parse_number(chapter.title)
+        if store.ingest_chapter(
+            work_id=work.id,
+            chapter_key=merge.chapter_key(chapter.title),
+            source=SOURCE_BASE,
+            title=chapter.title,
+            body_html=chapter.body_html,
+            arc=arc, part=part,
+        ):
+            new_count += 1
+
+    work = store.get_work(work.id) or work
+    ordered = merge.order_chapters(store.list_chapters(work.id))
+    if not ordered:
+        return None
+
+    epub.build_epub(
+        out_path,
+        title=work.title,
+        author=work.author,
+        chapters=[epub.ParsedChapter(title=c.title, body_html=store.chapter_body(c.id)) for c in ordered],
+        source_id=work.source_id,
+        cover=epub.extract_cover(base_path),
+    )
+    log.info("supplemented work %s: %d new chapter(s) from the base, %d in all",
+             work.id, new_count, len(ordered))
+    return Result(work=work, new_chapters=new_count, total_chapters=len(ordered))

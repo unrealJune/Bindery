@@ -26,9 +26,9 @@ jobs:
         run: helm lint deploy/helm/bindery
       - name: Helm template
         run: helm template bindery deploy/helm/bindery
-      # Hedgerow's chapter parser and store are stdlib-only by design, so they are unit
-      # tested here rather than only through the container. The parser is the piece two
-      # ingest paths have to agree on; a regression there silently duplicates chapters.
+      # Hedgerow's chapter parser, store, and supplement merge are stdlib-only by design, so
+      # they are unit tested here rather than only through the container. The parser is the
+      # piece two ingest paths have to agree on; a regression there silently duplicates chapters.
       - name: Hedgerow unit tests
         run: python -m unittest discover -s tests -t . --verbose
         working-directory: plugins/hedgerow
@@ -234,13 +234,15 @@ jobs:
           echo "plugin never became healthy"; exit 1
 
       # discord.py imports `audioop`, which PEP 594 removed in Python 3.13. The image pins
-      # 3.12, so this is the check that catches a base-image bump breaking the bot.
+      # 3.12, so this is the check that catches a base-image bump breaking the bot. Hedgerow
+      # is a supplement (protocol §3.9) and downloads nothing, so a downloader creeping back
+      # into its image is a regression too.
       - name: Verify dependencies resolve in the image
         run: |
-          docker exec plugin python -c "import fanficfare; print('fanficfare', fanficfare.__file__)"
           docker exec plugin python -c "import discord; print('discord.py', discord.__version__)"
+          docker exec plugin python -c "import importlib.util, sys; sys.exit(1 if importlib.util.find_spec('fanficfare') else 0)"
 
-      # Starting with no bot token must leave the plugin healthy and Royal-Road-only, never
+      # Starting with no bot token must leave the plugin healthy with nothing to add, never
       # crash-looping. A plugin that requires configuration to pass a liveness probe cannot
       # be deployed before it is configured.
       - name: Verify it starts unconfigured

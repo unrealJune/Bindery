@@ -1,28 +1,32 @@
 # Bindery plugin: Hedgerow
 
-Reconciles a single web serial — *Maidens of the Fall*, on
-[Royal Road](https://www.royalroad.com/) and mirrored at hungryshedgerow.net — from **two
-sources** into one correctly ordered EPUB:
+Adds **Discord advance-copy chapters** to a single web serial — *Maidens of the Fall*, on
+[Royal Road](https://www.royalroad.com/) and mirrored at hungryshedgerow.net — and returns
+one correctly ordered EPUB.
 
-1. **Royal Road**, scraped through [FanFicFare](https://github.com/JimmXinu/FanFicFare) (a
-   supported site — no scraper is written here).
+Hedgerow downloads nothing. It is a **supplement** (`docs/PLUGIN-PROTOCOL.md` §3.9): Bindery
+fetches the serial through whichever plugin reads its site — the
+[WordPress serials plugin](../wpserial/README.md) for hungryshedgerow.net, or FanFicFare for
+Royal Road when Royal Road lets automated downloads in — and hands that plugin's EPUB to
+Hedgerow, which merges in what its Discord bot has collected:
+
+1. **The base**, downloaded by another plugin. Which one is ordinary routing, so it can be
+   changed from Bindery's Routing menu like any other book's downloader.
 2. **Discord**, where the author posts advance-copy EPUBs, often as *forwarded* messages. A
    bot ingests those attachments.
 
-Royal Road may currently block direct downloads with a Cloudflare challenge. The
-[Calibre/FanFicFare browser workaround](../fanficfare/README.md#royal-road-browser-checks)
-produces an EPUB to upload through Bindery's Intake; it does not restore Hedgerow's
-server-side Royal Road scraper or its automatic reconciliation.
+Chapters 1–5 might come from the site, chapter 6 from a forwarded EPUB, chapter 7 from the
+site again; Hedgerow merges them into one book. Like every plugin it is a container that
+speaks HTTP and shares no volume with the host — the base arrives over HTTP and the merged
+book leaves the same way.
 
-Chapters 1–5 might come from Royal Road, chapter 6 from a forwarded EPUB, chapter 7 from
-Royal Road again; Hedgerow merges them into one book. It implements
-`docs/PLUGIN-PROTOCOL.md` and knows nothing else about Bindery. Like every plugin it is a
-container that speaks HTTP and shares no volume with the host — even the merged EPUB travels
-to Bindery over HTTP.
+> **Before 0.3** Hedgerow scraped Royal Road itself, through a bundled FanFicFare. Royal
+> Road's Cloudflare check broke that scrape, and the merge with it. The scraper is gone;
+> see [Moving from 0.2](#moving-from-02).
 
 Bindery's **Search** page includes Hedgerow's already-ingested works, matched by title or
-author. Searching does not scrape Royal Road, reconfigure the bot, or queue a download;
-choose a result to download it. This is not a search of Royal Road's entire catalog.
+author. Choosing a result downloads it through the plugin that reads its site, and Hedgerow
+supplements it on the way in.
 
 ## Running it
 
@@ -44,8 +48,8 @@ BINDERY_PLUGIN_TOKEN=dev uvicorn app.main:app --port 8080
 ```
 
 The plugin **starts and serves `/healthz` with no configuration at all** — no token, no
-Discord bot. In that state it does Royal Road only, which is the intended graceful
-degradation.
+Discord bot. In that state it has nothing to add, so every book it is handed goes back
+untouched, which is the intended graceful degradation.
 
 ## Environment
 
@@ -54,11 +58,11 @@ degradation.
 | `BINDERY_PLUGIN_TOKEN` | unset | Shared bearer token. Unset means no auth — dev only, and it warns. |
 | `BINDERY_PLUGIN_PORT` | `8080` | Listen port. |
 | `BINDERY_PLUGIN_WORKDIR` | `/work` | Writable volume. Durable state lives in `data/`, scratch in `jobs/`. |
-| `BINDERY_FFF_BIN` | `fanficfare` | Path to the FanFicFare executable. |
+| `HEDGEROW_MAX_BASE_BYTES` | `268435456` | Largest base EPUB accepted for supplementing (`413` beyond). |
 | `HEDGEROW_DISCORD_TOKEN` | unset | Boot-time bot token fallback (see below). |
 | `HEDGEROW_DISCORD_CHANNELS` | unset | Boot-time channel-id fallback, comma-separated. |
 
-Everything an admin configures — the bot token, channel IDs, the adult gate — is declared in
+Everything an admin configures — the bot token and channel IDs — is declared in
 the manifest's `config` and rendered by Bindery. All of it is `install`-scoped (protocol
 §4.1): there is one bot and one store, shared by everyone. The `HEDGEROW_DISCORD_*` variables exist
 only so an operator can bring the bot up at first boot before any download has carried the
@@ -84,14 +88,17 @@ job reaper only ever walks `jobs/` — it can never delete durable state.
    The token is stored encrypted by Bindery and sent to the plugin, which persists it to its
    own private volume so the always-on bot survives restarts. The token is never logged.
 
-With no token, the bot stays dormant and the plugin still works for Royal Road.
+With no token, the bot stays dormant and Hedgerow hands every book back as it came.
 
 ## Reconciliation rules
 
-- **Binding.** A Royal Road fiction URL posted in a watched channel sets that channel's
-  *current work*. EPUB attachments posted afterward attach to it. The URL is normalized the
-  same way the download path normalizes it, so a bare `http://royalroad.com/fiction/123`
-  and the canonical form are one work, not two.
+- **Binding.** A Royal Road fiction URL *or a hungryshedgerow.net URL* posted in a watched
+  channel sets that channel's *current work*. EPUB attachments posted afterward attach to
+  it. URLs are normalized (`app/urls.py`) the same way a handed-over book is matched, so a
+  bare `http://royalroad.com/fiction/123` and the canonical form are one work, not two.
+- **Recognising a book.** A book Bindery hands over is matched to a work by URL — the job's
+  URL, the downloading plugin's `sourceUrl`, or any URL [linked](#the-actions) to the work —
+  and never by title. A book that matches nothing is handed back untouched (`unchanged`).
 - **Binding without a URL.** If an EPUB arrives in a channel with nothing bound, and the
   file *names its own source* — `dc:source`, or a `dc:identifier` that is a URL — the work
   is created and bound from that, no posted URL needed. A file that claims nothing is still
@@ -102,7 +109,7 @@ With no token, the bot stays dormant and the plugin still works for Royal Road.
 - **Expiring CDN URLs.** Discord attachment URLs are signed and expire (~24h). Bytes are
   read on receipt and stored locally; a CDN URL is never persisted.
 - **Ordering.** Each chapter's `arc.part` is read from its title and sorted numerically,
-  falling back to Royal Road publish date, then the Discord message timestamp. Labelled
+  falling back to publish date where one was recorded, then the Discord message timestamp. Labelled
   numbers win over unlabelled ones and a major label always supplies the arc, so
   `Maidens of the Fall, Arc 6, Zodiacal Light, Chapter 3` is **6.3** — not 3, which taking
   the last number in the title would give. `Zodiacal Light – 6.1`, `Chapter 7`, `Arc VI,
@@ -110,34 +117,46 @@ With no token, the bot stays dormant and the plugin still works for Royal Road.
   cases down.
 - **Changing the parser is a migration.** `chapter_key` is derived from the parsed number, so
   a smarter parser moves keys that are already stored. `merge.KEY_VERSION` and
-  `Store.reindex_chapters` rewrite them once at boot — without that, the next scrape would
-  match nothing and re-ingest the whole back catalogue as duplicates. Bump the version with
-  any parsing change.
+  `Store.reindex_chapters` rewrite them once at boot — without that, the next base handed
+  over would match nothing and re-ingest the whole back catalogue as duplicates. Bump the
+  version with any parsing change.
 - **Precedence: first-seen wins.** Whichever source supplies a chapter first owns it; the
   same chapter later supplied by the other source is dropped, not merged over. This is
   enforced by a `UNIQUE(work_id, chapter_key)` clause in the store.
 - **Manual reconciliation.** The plugin's own UI lets you drag chapters into order and pin
   explicit numbers, both of which override the automatic ordering.
 
-## How a download works
+## How a book is supplemented
 
-1. **Resolve the work.** A Royal Road URL creates/looks up a work; a hungryshedgerow.net URL
-   resolves to the work bound via Discord.
-2. **Scrape Royal Road** (if the work has a Royal Road URL) via FanFicFare as a **subprocess**
-   — never imported into the serving process, exactly as the reference plugin does — and
-   ingest its chapters with first-seen precedence.
-3. **Reconcile** the Royal Road and Discord chapters into one order.
-4. **Emit** a freshly built EPUB as the primary artifact, plus the Royal Road cover when one
-   is available.
+1. **Bindery downloads the serial** through the plugin routing picks — wpserial for the
+   mirror. Hedgerow is not involved and claims no downloads (`matches` is empty).
+2. **Bindery uploads that EPUB here** (`PUT /bindery/v1/supplement/{jobId}/base`) and asks
+   for the supplement, because the book's URL matches Hedgerow's `supplement.matches` — or
+   because someone set Hedgerow to **Always on** for that book.
+3. **Recognise the work** by URL. No match: answer `unchanged`, and the base is filed as is.
+4. **Ingest the base's chapters** with first-seen precedence (source `base`), so an advance
+   copy that arrived first keeps its place.
+5. **Reconcile** everything held for the work into one order and return the merged EPUB,
+   carrying the base's cover. Bindery files it in place of the base. The book's identity —
+   its source URL and id — stays the downloading plugin's.
 
-`unchanged` is deliberately never claimed on an update: a forwarded EPUB can add chapters
-even when the Royal Road side has not moved, so every run rebuilds the merged book.
+On the book page in Bindery, **Supplements** shows whether Hedgerow applies to that book and
+offers **Automatic**, **Always on** (the manual fallback for a URL the patterns do not know),
+and **Off** (file the plain download).
+
+If Hedgerow cannot run for a book whose current files it built — its container is down, or
+it fails — Bindery fails the update and keeps the files it has rather than filing the bare
+base and silently dropping the Discord chapters. Turn Hedgerow **Off** for the book to file
+the plain download on purpose.
 
 ## Telling Bindery something arrived
 
 Discord delivers chapters whenever the author posts, which no polling interval can predict.
 So after ingesting, the plugin POSTs a contentless hint to Bindery (protocol §3.7) naming
-the source that moved; Bindery decides whether to queue an update. The endpoint and its
+the book by the URL Bindery filed it under — learned the last time it was supplemented.
+Bindery accepts it for books Hedgerow supplemented, and the update it queues asks the
+downloading plugin for a full copy rather than "anything new since…?", because the news is
+Hedgerow's, not the site's. The endpoint and its
 token are read from the `X-Bindery-Notify*` headers on requests Bindery makes and persisted,
 because the bot is not serving a request when a file arrives.
 
@@ -149,8 +168,10 @@ correctness. That is why nothing here retries.
 
 - **`pending`** — works that have ingested chapters but have not been downloaded into the
   library yet, each with a Download button.
-- **`rescan`** — re-fetch a work from Royal Road and reconcile immediately, without waiting
-  for the host's update schedule.
+- **`link`** — tie a further URL to a tracked work, so a book downloaded from it is
+  recognised. For a work bound in Discord by its Royal Road URL and downloaded from the
+  mirror, link the mirror's URL to it. A URL already naming another work is refused, not
+  moved. Declared `access: "admin"`.
 - **`forget`** — stop tracking a work: its ingested chapters and any channel bound to it are
   deleted. A book already filed in Bindery's library is **not** touched — the library is the
   host's, and a plugin reaching into it would be exactly the coupling the protocol prevents.
@@ -167,7 +188,7 @@ and follows the `theme` message.
 
 Two screens:
 
-- **Chapters** — every chapter with its source (Royal Road vs Discord EPUB), drag-and-drop
+- **Chapters** — every chapter with its source (downloaded base vs Discord EPUB), drag-and-drop
   reordering via the native HTML5 drag-and-drop API, and per-chapter number pinning. A *Clear
   overrides* button drops back to automatic ordering.
 - **Sources** — the Discord bot's connection state, the channels it watches, the known
@@ -183,16 +204,27 @@ defense in depth, and the conformance suite checks reflection.
 What Hedgerow holds is shared — every person's copy of the book is built from the same
 store — so changing it is an admin's job (protocol §2.3). A member sees **Chapters**
 read-only: the order and the sources, with no handle, pin box, or *Clear overrides*. The
-**Sources** screen, every mutating `/api/*` route, and `forget` are an admin's.
+**Sources** screen, every mutating `/api/*` route, `forget`, and `link` are an admin's.
 
 `ADMIN_PATHS` in `app/manifest.py` is the single list: it is the manifest's `ui.adminPaths`,
 so Bindery refuses those paths to a member without forwarding them, and `main.py` checks
 `X-Bindery-Role` against the same list as a second lock. `/api/state` says `canEdit` so the
 frame knows which controls to draw, and leaves the bot and channel bindings out for members.
 
-## Failure codes
+## Moving from 0.2
 
-FanFicFare reports failures by printing English, so `royalroad.py` maps its output onto the
-protocol's error codes: missing stories to `not_found`, login trouble to `auth_required`,
-throttling to `rate_limited`, timeouts and upstream 5xx to `network`, changed markup to
-`parse`, and anything unrecognized to a retryable `internal`.
+Hedgerow 0.2 downloaded Royal Road itself. Works, Discord chapters, bindings, and manual
+ordering all carry over — the store is the same, and Royal Road work keys are unchanged.
+Chapters the old scrape ingested keep their `royalroad` label. To switch an existing book:
+
+1. Make sure the **WordPress serials** plugin is installed (it is in the default chart and
+   compose file).
+2. In Hedgerow's actions, run **Link a URL to a work** with the Royal Road URL you bound in
+   Discord and the mirror URL you will download from — e.g.
+   `https://hungryshedgerow.net/table-of-contents/`. (Or post the mirror URL in the Discord
+   channel; that binds the channel to a work keyed by the mirror instead.)
+3. On the book's page, **Fetch this book from another URL** with that mirror URL, routed to
+   WordPress serials and followed for updates. Hedgerow supplements it on the way in.
+
+A book that stays followed on Royal Road through FanFicFare is supplemented too, whenever
+FanFicFare can get past Royal Road's bot check.

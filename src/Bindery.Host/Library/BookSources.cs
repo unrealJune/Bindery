@@ -18,6 +18,24 @@ public sealed record SourceView(
     DateTimeOffset AddedAt,
     DateTimeOffset? LastFetchedAt);
 
+/// <summary>
+/// One supplement plugin's standing on a book (protocol §3.9), as the book page shows it.
+/// </summary>
+/// <param name="Mode"><c>auto</c>, <c>on</c>, or <c>off</c>.</param>
+/// <param name="MatchesAutomatically">Whether its patterns claim one of the book's sources — what <c>auto</c> does.</param>
+/// <param name="AppliedAt">When it last produced the book's files; null when the current files are not its work.</param>
+public sealed record SupplementView(
+    string Plugin,
+    string PluginLabel,
+    bool PluginUsable,
+    string Mode,
+    bool MatchesAutomatically,
+    DateTimeOffset? AppliedAt)
+{
+    /// <summary>Whether the next fetch would run it.</summary>
+    public bool WillApply => PluginUsable && (Mode == "on" || (Mode == "auto" && MatchesAutomatically));
+}
+
 /// <summary>Another book that looks like the same work.</summary>
 public sealed record DuplicateView(Guid BookId, string Title, string AuthorLine, double Score, string Reason, bool Certain);
 
@@ -81,6 +99,104 @@ public sealed class BookSources(
                     source.AddedAt,
                     source.LastFetchedAt);
             })];
+    }
+
+    /// <summary>
+    /// Every installed supplement, and any the book remembers that is no longer installed,
+    /// with what each would do on the next fetch.
+    /// </summary>
+    public async Task<IReadOnlyList<SupplementView>> SupplementsAsync(string owner, Guid bookId, CancellationToken cancellationToken)
+    {
+        var book = await db.Books
+            .AsNoTracking()
+            .Include(candidate => candidate.Sources)
+            .Include(candidate => candidate.Supplements)
+            .Where(candidate => candidate.Shelf.Any(entry => entry.Owner == owner))
+            .FirstOrDefaultAsync(candidate => candidate.Id == bookId, cancellationToken);
+
+        if (book is null)
+        {
+            return [];
+        }
+
+        var urls = book.Sources.Select(source => source.Url)
+            .Append(book.SourceUrl)
+            .Where(url => url is not null)
+            .Select(url => url!)
+            .ToFSharpList();
+
+        var installed = registry.Usable.Where(descriptor => descriptor.Compiled is { IsSupplement: true }).ToList();
+        var names = installed.Select(descriptor => descriptor.Name)
+            .Concat(book.Supplements.Select(row => row.Plugin))
+            .Distinct(StringComparer.Ordinal);
+
+        return [.. names
+            .Select(name =>
+            {
+                var descriptor = installed.FirstOrDefault(candidate => candidate.Name == name);
+                var row = book.Supplements.FirstOrDefault(candidate => candidate.Plugin == name);
+
+                return new SupplementView(
+                    name,
+                    descriptor?.DisplayName ?? name,
+                    descriptor is not null,
+                    row is null ? "auto" : Routing.SupplementModeModule.ofWire(row.Mode).Wire,
+                    descriptor is not null && Routing.supplementMatches(descriptor.Compiled!, urls),
+                    row?.AppliedAt);
+            })
+            .OrderBy(view => view.PluginLabel, StringComparer.OrdinalIgnoreCase)];
+    }
+
+    /// <summary>
+    /// Sets whether a supplement applies to this book: <c>auto</c> (by its patterns), <c>on</c>
+    /// (always — the manual fallback), or <c>off</c>. Returns a problem, or null.
+    /// </summary>
+    /// <remarks>
+    /// Bookkeeping only, like <see cref="FollowAsync"/>: the files change on the next fetch,
+    /// which the book page and the API queue straight after.
+    /// </remarks>
+    public async Task<string?> SetSupplementModeAsync(
+        string owner,
+        Guid bookId,
+        string plugin,
+        string mode,
+        CancellationToken cancellationToken)
+    {
+        var book = await LoadAsync(owner, bookId, cancellationToken);
+
+        if (book is null)
+        {
+            return "That book is not on your shelf.";
+        }
+
+        await db.Entry(book).Collection(candidate => candidate.Supplements).LoadAsync(cancellationToken);
+
+        var installed = registry.Find(plugin) is { IsUsable: true, Compiled.IsSupplement: true };
+
+        if (!installed && book.Supplements.All(row => row.Plugin != plugin))
+        {
+            return "No installed supplement has that name.";
+        }
+
+        var wire = mode?.Trim().ToLowerInvariant();
+
+        if (wire is not ("auto" or "on" or "off"))
+        {
+            return "A supplement is automatic, always on, or off.";
+        }
+
+        await RewriteAsync(book, sidecar => sidecar with
+        {
+            Supplements = SidecarSupplement.Fold(sidecar.Supplements
+                .Where(entry => entry.Plugin != plugin)
+                .Append(new SidecarSupplement(
+                    plugin,
+                    wire,
+                    sidecar.Supplements.FirstOrDefault(entry => entry.Plugin == plugin)?.AppliedAt)))
+        }, cancellationToken);
+
+        logger.LogInformation("{Title}: supplement {Plugin} set to {Mode}", book.Title, plugin, wire);
+        return null;
     }
 
     /// <summary>Is this source the one updates come from?</summary>

@@ -19,6 +19,13 @@ public sealed record PluginDescriptor(
 
     public bool IsUsable => Manifest is not null && Error is null;
 
+    /// <summary>
+    /// A supplement that claims no downloads (protocol §3.9) — nothing to offer in a routing
+    /// menu, because choosing it would only get "unsupported URL" back.
+    /// </summary>
+    public bool IsSupplementOnly =>
+        Compiled is { IsSupplement: true } compiled && compiled.Patterns.IsEmpty && !compiled.SupportsProbe;
+
     public string DisplayName => Manifest?.DisplayName ?? Entry.Name;
 }
 

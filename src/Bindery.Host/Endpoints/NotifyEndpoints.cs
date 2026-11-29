@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using Bindery.Core;
 using Bindery.Host.Configuration;
 using Bindery.Host.Data;
 using Bindery.Host.Downloads;
@@ -71,6 +72,21 @@ public static class NotifyEndpoints
 
             var book = await db.Books.FirstOrDefaultAsync(
                 candidate => candidate.SourcePlugin == plugin && candidate.SourceUrl == request.SourceUrl, ct);
+
+            // Protocol §3.9: a supplement may also speak for the books it supplemented — and
+            // only those, so a supplement cannot drive refreshes of books it never touched.
+            // It knows a book by whatever URL it was handed, so any of the book's sources
+            // will do, not only the followed one.
+            if (book is null)
+            {
+                var normalized = WorkIdentity.normalizeUrl(request.SourceUrl);
+
+                book = await db.Books.FirstOrDefaultAsync(
+                    candidate => candidate.Supplements.Any(row => row.Plugin == plugin && row.AppliedAt != null && row.Mode != "off")
+                                 && (candidate.SourceUrl == request.SourceUrl
+                                     || candidate.Sources.Any(source => source.NormalizedUrl == normalized)),
+                    ct);
+            }
 
             if (book is null)
             {

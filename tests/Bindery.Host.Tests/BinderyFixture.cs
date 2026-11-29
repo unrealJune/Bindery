@@ -36,6 +36,9 @@ public class BinderyFixture : IAsyncLifetime
     /// <summary>Names of extra stubs to register beside <see cref="Plugin"/>. Each claims <c>{name}.invalid</c>.</summary>
     protected virtual IReadOnlyList<string> ExtraPluginNames => [];
 
+    /// <summary>Names of supplement stubs (protocol §3.9) to register. Each is in <see cref="Extra"/> too.</summary>
+    protected virtual IReadOnlyList<string> SupplementPluginNames => [];
+
     public HttpClient Client { get; private set; } = default!;
 
     public string LibraryPath => Path.Combine(_root, "library");
@@ -52,6 +55,11 @@ public class BinderyFixture : IAsyncLifetime
         foreach (var name in ExtraPluginNames)
         {
             Extra[name] = await StubPlugin.StartAsync(name: name);
+        }
+
+        foreach (var name in SupplementPluginNames)
+        {
+            Extra[name] = await StubPlugin.StartAsync(name: name, supplement: true);
         }
 
         _root = Path.Combine(Path.GetTempPath(), "bindery-tests", Guid.NewGuid().ToString("N"));

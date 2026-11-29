@@ -204,8 +204,11 @@
 
     var mid = el("div");
     mid.appendChild(el("div", "hg-title", ch.title || "Untitled"));
-    var badge = el("span", "hg-badge " + (ch.source === "discord" ? "discord" : "rr"),
-      ch.source === "discord" ? "Discord EPUB" : "Royal Road");
+    // "base" is the book Bindery fetched through another plugin; "royalroad" is what the old
+    // built-in scrape ingested before Hedgerow became a supplement.
+    var SOURCES = { discord: ["discord", "Discord EPUB"], base: ["rr", "Downloaded"], royalroad: ["rr", "Royal Road"] };
+    var source = SOURCES[ch.source] || ["rr", ch.source || "Unknown"];
+    var badge = el("span", "hg-badge " + source[0], source[1]);
     mid.appendChild(badge);
     li.appendChild(mid);
 
@@ -314,6 +317,8 @@
     addDef(dl, "Chapters", String(w.chapters));
     if (w.source_url) addDef(dl, "Royal Road", w.source_url);
     if (w.hedgerow_url) addDef(dl, "Hedgerow", w.hedgerow_url);
+    if (w.bindery_url) addDef(dl, "Filed in Bindery as", w.bindery_url);
+    (w.urls || []).forEach(function (url) { addDef(dl, "Also known as", url); });
     entry.appendChild(dl);
 
     entry.appendChild(dangerButton("Forget work", "Delete " + w.chapters + " chapter(s)?", function () {

@@ -131,21 +131,86 @@ public sealed class PluginClient(
     /// the connection — and a dropped connection is precisely how the protocol says a job
     /// is cancelled. There is no separate cancel handshake to get out of sync.
     /// </remarks>
-    public async Task DownloadAsync(
+    public Task DownloadAsync(
         PluginEntry entry,
         Protocol.DownloadRequest request,
+        Person? actingFor,
+        Func<Protocol.PluginEvent, CancellationToken, Task> onEvent,
+        CancellationToken cancellationToken) =>
+        StreamJobAsync(
+            entry, "/bindery/v1/download", "download", Protocol.Request.download(request), request.JobId,
+            actingFor, onEvent, cancellationToken);
+
+    // ------------------------------------------------------------ supplements (protocol 3.9)
+
+    /// <summary>
+    /// Uploads the base a supplement is to add to: the primary's book file, as raw bytes.
+    /// </summary>
+    /// <remarks>
+    /// Streamed from disk rather than buffered — a base is an artifact, and artifacts can be
+    /// large. The host already capped its size when it fetched it from the primary.
+    /// </remarks>
+    public async Task UploadSupplementBaseAsync(
+        PluginEntry entry,
+        Guid jobId,
+        string path,
+        string contentType,
+        CancellationToken cancellationToken)
+    {
+        using var client = CreateClient(entry, StreamClient);
+        await using var file = File.OpenRead(path);
+
+        using var content = new StreamContent(file);
+        content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+        content.Headers.ContentLength = file.Length;
+
+        using var message = new HttpRequestMessage(
+            HttpMethod.Put, $"/bindery/v1/supplement/{Uri.EscapeDataString(jobId.ToString("D"))}/base")
+        {
+            Content = content
+        };
+
+        message.Headers.Add("X-Bindery-Job-Id", jobId.ToString("D"));
+
+        using var response = await client.SendAsync(message, cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var detail = await SafeReadAsync(response, cancellationToken);
+            throw new PluginTransportException(
+                $"plugin '{entry.Name}' refused the supplement base with {(int)response.StatusCode}: {detail}");
+        }
+    }
+
+    /// <summary>Asks a supplement to add to the uploaded base. The same stream as a download.</summary>
+    public Task SupplementAsync(
+        PluginEntry entry,
+        Protocol.SupplementRequest request,
+        Person? actingFor,
+        Func<Protocol.PluginEvent, CancellationToken, Task> onEvent,
+        CancellationToken cancellationToken) =>
+        StreamJobAsync(
+            entry, "/bindery/v1/supplement", "supplement", Protocol.Request.supplement(request), request.JobId,
+            actingFor, onEvent, cancellationToken);
+
+    private async Task StreamJobAsync(
+        PluginEntry entry,
+        string path,
+        string what,
+        string body,
+        Guid jobId,
         Person? actingFor,
         Func<Protocol.PluginEvent, CancellationToken, Task> onEvent,
         CancellationToken cancellationToken)
     {
         using var client = CreateClient(entry, StreamClient);
 
-        using var message = new HttpRequestMessage(HttpMethod.Post, "/bindery/v1/download")
+        using var message = new HttpRequestMessage(HttpMethod.Post, path)
         {
-            Content = new StringContent(Protocol.Request.download(request), Encoding.UTF8, "application/json")
+            Content = new StringContent(body, Encoding.UTF8, "application/json")
         };
 
-        message.Headers.Add("X-Bindery-Job-Id", request.JobId.ToString("D"));
+        message.Headers.Add("X-Bindery-Job-Id", jobId.ToString("D"));
         pseudonyms.Apply(message, entry.Name, actingFor);
 
         using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
@@ -154,7 +219,7 @@ public sealed class PluginClient(
         {
             var detail = await SafeReadAsync(response, cancellationToken);
             throw new PluginTransportException(
-                $"plugin '{entry.Name}' refused the download with {(int)response.StatusCode}: {detail}");
+                $"plugin '{entry.Name}' refused the {what} with {(int)response.StatusCode}: {detail}");
         }
 
         var mediaType = response.Content.Headers.ContentType?.MediaType;
@@ -162,7 +227,7 @@ public sealed class PluginClient(
         if (!string.Equals(mediaType, "application/x-ndjson", StringComparison.OrdinalIgnoreCase))
         {
             throw new PluginTransportException(
-                $"plugin '{entry.Name}' answered download with '{mediaType}' rather than application/x-ndjson");
+                $"plugin '{entry.Name}' answered {what} with '{mediaType}' rather than application/x-ndjson");
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);

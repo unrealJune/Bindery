@@ -138,7 +138,10 @@ def manifest_matches_compile(ctx: Ctx) -> None:
         except re.error as exc:
             raise Fail(f"regex does not compile: {pattern!r} ({exc})")
     if not matches and not ctx.caps.get("probe"):
-        ctx.note("plugin declares no 'matches' and no probe capability — it can only be selected explicitly")
+        if ctx.caps.get("supplement"):
+            ctx.note("claims no downloads — a supplement-only plugin (§3.9), as intended")
+        else:
+            ctx.note("plugin declares no 'matches' and no probe capability — it can only be selected explicitly")
 
 
 @check("manifest.capabilities", group="manifest")
@@ -375,23 +378,29 @@ def _sample_url(ctx: Ctx):
 def _download(ctx: Ctx, url: str, *, options=None, timeout: float = 120.0):
     job_id = str(uuid.uuid4())
     payload = {"jobId": job_id, "url": url, "config": ctx.args.config, "options": options or {}}
+    events, result = stream_job(ctx, "/bindery/v1/download", payload, timeout=timeout)
+    return job_id, events, result
+
+
+def stream_job(ctx: Ctx, path: str, payload: dict, *, timeout: float = 120.0, what: str = "download"):
+    """POST a job-shaped request (§3.4, §3.9) and validate the NDJSON stream it answers with."""
     status, headers, fp = ctx.client.stream(
         "POST",
-        "/bindery/v1/download",
+        path,
         json_body=payload,
-        headers={"X-Bindery-Job-Id": job_id},
+        headers={"X-Bindery-Job-Id": payload["jobId"]},
         timeout=timeout,
     )
     try:
-        expect(status == 200, f"download must answer 200 and report failures as a result event, got {status}")
+        expect(status == 200, f"{what} must answer 200 and report failures as a result event, got {status}")
         ctype = headers.get("content-type", "").split(";")[0].strip().lower()
         expect(ctype == "application/x-ndjson",
-               f"download Content-Type must be application/x-ndjson, got {ctype!r}")
+               f"{what} Content-Type must be application/x-ndjson, got {ctype!r}")
         events = list(read_ndjson(fp))
     finally:
         fp.close()
 
-    expect(events, "download produced no events at all")
+    expect(events, f"{what} produced no events at all")
     results = [e for e in events if e.get("event") == "result"]
     expect(len(results) == 1, f"exactly one 'result' event is required, got {len(results)}")
     expect(events[-1].get("event") == "result", "the 'result' event must be the last line of the stream")
@@ -435,7 +444,7 @@ def _download(ctx: Ctx, url: str, *, options=None, timeout: float = 120.0):
     else:
         _check_ok_result(result)
 
-    return job_id, events, result
+    return events, result
 
 
 def _check_ok_result(result: dict) -> None:

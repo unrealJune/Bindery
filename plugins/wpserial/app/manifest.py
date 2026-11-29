@@ -7,9 +7,10 @@ permalinks (`?p=123`, `/2011/06/14/slug/`, `/chapter/slug/`), hosts listed in
 choose this plugin explicitly in Bindery's Routing menu once; after a successful download the
 host is remembered and routes here by itself.
 
-Priority is low on purpose. A site with a dedicated plugin — FanFicFare's adapters, or
-Hedgerow for hungryshedgerow.net with its Discord merge — should win the tiebreak; this is
-the generic fallback.
+Priority is low on purpose. A site with a dedicated plugin — FanFicFare's adapters — should
+win the tiebreak; this is the generic fallback. For hungryshedgerow.net this plugin *is* the
+downloader: Hedgerow claims no downloads, and merges its Discord advance copies into what
+this plugin fetches as a supplement (protocol §3.9).
 """
 
 from __future__ import annotations

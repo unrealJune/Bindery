@@ -227,7 +227,9 @@ type Capabilities =
       /// before the capability existed.
       Notify: bool
       /// The plugin serves library search, holds, and loans (protocol 3.8).
-      Circulation: bool }
+      Circulation: bool
+      /// The plugin adds to books another plugin downloaded (protocol 3.9).
+      Supplement: bool }
 
     static member Default =
         { Probe = false
@@ -236,7 +238,8 @@ type Capabilities =
           Cover = false
           Cancel = true
           Notify = false
-          Circulation = false }
+          Circulation = false
+          Supplement = false }
 
 type ItemAction =
     | DownloadItem
@@ -308,6 +311,10 @@ type CirculationSpec =
       Mediums: Medium list
       HoldOperations: HoldOperation list }
 
+/// Which books a supplement adds to (protocol 3.9). Patterns are tested against the job's URL
+/// and the primary's `sourceUrl`; empty means "only where a person turns it on".
+type SupplementSpec = { Matches: string list }
+
 type Manifest =
     { ProtocolVersion: int
       Name: string
@@ -324,6 +331,9 @@ type Manifest =
       /// Present only when the plugin declares `capabilities.circulation` *and* a usable
       /// account schema. A capability with nothing to fill in is not a capability.
       Circulation: CirculationSpec option
+      /// Present exactly when the plugin declares `capabilities.supplement`; the block itself
+      /// is optional, so a missing one is an empty pattern list rather than no capability.
+      Supplement: SupplementSpec option
       Ui: PluginUi }
 
     member this.SecretKeys =
@@ -522,6 +532,24 @@ type DownloadRequest =
       Config: Map<string, string>
       Options: DownloadOptions }
 
+/// The file a supplement is handed, as the host describes it after uploading it (protocol 3.9).
+type SupplementBase =
+    { Filename: string
+      Format: string
+      Bytes: int64
+      Sha256: string }
+
+type SupplementRequest =
+    { JobId: Guid
+      Url: string
+      Config: Map<string, string>
+      Options: DownloadOptions
+      /// The primary plugin's name. Informational only.
+      Primary: string
+      Base: SupplementBase
+      /// What the primary said the work is.
+      Metadata: BookMetadata }
+
 type ProbeResult =
     { Supported: bool
       Confidence: float
@@ -579,7 +607,8 @@ module internal Parse =
               Cover = Json.boolOr false "cover" caps
               Cancel = Json.boolOr true "cancel" caps
               Notify = Json.boolOr false "notify" caps
-              Circulation = Json.boolOr false "circulation" caps }
+              Circulation = Json.boolOr false "circulation" caps
+              Supplement = Json.boolOr false "supplement" caps }
 
     let circulation (caps: Capabilities) (element: JsonElement) : CirculationSpec option =
         if not caps.Circulation then
@@ -605,6 +634,16 @@ module internal Parse =
                         { AccountFields = fields
                           Mediums = mediums
                           HoldOperations = operations }
+
+    let supplement (caps: Capabilities) (element: JsonElement) : SupplementSpec option =
+        if not caps.Supplement then
+            None
+        else
+            Some
+                { Matches =
+                    match Json.tryProp "supplement" element with
+                    | None -> []
+                    | Some block -> Json.strings "matches" block }
 
     /// A UI path is only accepted if it is rooted and cannot climb out of the plugin's
     /// mount point. A bad one is dropped rather than corrected.
@@ -768,6 +807,7 @@ module Manifest =
                               Config = Json.items "config" element |> List.choose Parse.field
                               Actions = actions
                               Circulation = Parse.circulation capabilities element
+                              Supplement = Parse.supplement capabilities element
                               Ui = Parse.ui element }
 
     let parse (text: string) : Result<Manifest, string> =
@@ -888,6 +928,55 @@ module Request =
 
             writer.WriteEndObject())
 
+    let private writeMetadata (writer: Utf8JsonWriter) (metadata: BookMetadata) =
+        writer.WriteStartObject "metadata"
+        writer.WriteString("title", metadata.Title)
+        Json.writeStringArray writer "authors" metadata.Authors
+        Json.writeOptString writer "series" metadata.Series
+        Json.writeOptFloat writer "seriesIndex" metadata.SeriesIndex
+        Json.writeOptString writer "summary" metadata.Summary
+        Json.writeOptString writer "language" metadata.Language
+        Json.writeStringArray writer "tags" metadata.Tags
+        Json.writeOptString writer "sourceId" metadata.SourceId
+        Json.writeOptString writer "sourceUrl" metadata.SourceUrl
+        Json.writeOptString writer "publisher" metadata.Publisher
+        Json.writeOptInt writer "chapters" metadata.Chapters
+        Json.writeOptTimestamp writer "published" metadata.Published
+        Json.writeOptTimestamp writer "updated" metadata.Updated
+        writer.WriteEndObject()
+
+    let supplement (request: SupplementRequest) : string =
+        write (fun writer ->
+            writer.WriteStartObject()
+            writer.WriteString("jobId", request.JobId.ToString "D")
+            writer.WriteString("url", request.Url)
+
+            writer.WriteStartObject "config"
+
+            for KeyValue(key, value) in request.Config do
+                writer.WriteString(key, value)
+
+            writer.WriteEndObject()
+
+            writer.WriteStartObject "options"
+            writer.WriteBoolean("update", request.Options.Update)
+            Json.writeOptString writer "knownSourceId" request.Options.KnownSourceId
+            Json.writeOptTimestamp writer "knownUpdated" request.Options.KnownUpdated
+            Json.writeStringArray writer "formats" request.Options.Formats
+            writer.WriteEndObject()
+
+            writer.WriteString("primary", request.Primary)
+
+            writer.WriteStartObject "base"
+            writer.WriteString("filename", request.Base.Filename)
+            writer.WriteString("format", request.Base.Format)
+            writer.WriteNumber("bytes", request.Base.Bytes)
+            writer.WriteString("sha256", request.Base.Sha256)
+            writer.WriteEndObject()
+
+            writeMetadata writer request.Metadata
+            writer.WriteEndObject())
+
     let probe (url: string) : string =
         write (fun writer ->
             writer.WriteStartObject()
@@ -913,3 +1002,30 @@ module Request =
 
             writer.WriteEndObject()
             writer.WriteEndObject())
+
+// ---------------------------------------------------------------- supplements
+
+/// The rules for laying a supplement's answer over the primary's (protocol 3.9).
+module Supplement =
+    /// A supplement's metadata over the primary's, member by member: whatever the supplement
+    /// states wins, whatever it leaves out is kept. Except identity. `sourceId` and
+    /// `sourceUrl` are what make updates and duplicate detection work, and they belong to
+    /// the source the book is fetched from; a supplement that could change them could move
+    /// a book onto another work, or make the next update miss it.
+    let overlay (primary: BookMetadata) (supplement: BookMetadata) : BookMetadata =
+        let pick (theirs: 'a option) (ours: 'a option) = match theirs with Some _ -> theirs | None -> ours
+        let pickList (theirs: 'a list) (ours: 'a list) = if List.isEmpty theirs then ours else theirs
+
+        { Title = (if String.IsNullOrWhiteSpace supplement.Title then primary.Title else supplement.Title)
+          Authors = pickList supplement.Authors primary.Authors
+          Series = pick supplement.Series primary.Series
+          SeriesIndex = pick supplement.SeriesIndex primary.SeriesIndex
+          Summary = pick supplement.Summary primary.Summary
+          Language = pick supplement.Language primary.Language
+          Tags = pickList supplement.Tags primary.Tags
+          SourceId = primary.SourceId
+          SourceUrl = primary.SourceUrl
+          Publisher = pick supplement.Publisher primary.Publisher
+          Chapters = pick supplement.Chapters primary.Chapters
+          Published = pick supplement.Published primary.Published
+          Updated = pick supplement.Updated primary.Updated }

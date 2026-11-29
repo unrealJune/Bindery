@@ -149,6 +149,10 @@ provider does not hide the other results. Library copy-type filters affect libra
 results only. Plugins without keyword search, including FanFicFare, still accept URLs
 through **Intake**; Hedgerow can search the titles and authors of already-ingested works.
 
+A **supplement** plugin adds to a book another plugin downloaded: Hedgerow merges Discord
+advance copies into a serial fetched by the WordPress serials plugin. It applies by itself to
+the books it recognises; the book page's **Supplements** section turns one on or off per book.
+
 ## Running it
 
 The quickest look, with a plugin alongside it:

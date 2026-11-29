@@ -110,6 +110,15 @@ WordPress site, an advance copy — and each plugin names it its own way.
   (stronger with a shared author) is only *probable*: the book is filed separately, the job
   log says what it resembles, and the book page offers a merge. Two serials can share a
   title; merging is destructive; so a person decides.
+- **Supplements** (protocol §3.9) add to whatever the source fetched — Hedgerow merges in
+  Discord advance copies. After the primary download, each supplement that applies is
+  handed the book file and returns a replacement or declines; it can change metadata but
+  never `sourceId`/`sourceUrl`. Whether one applies is a per-book mode — `auto` (its
+  patterns), `on` (the manual fallback), `off` — kept in the sidecar's `supplements` with
+  when each last produced the files. That record is what lets a supplement's change hints
+  reach the book, and what makes a failing supplement fail the job instead of stripping
+  its additions. When the set that would run differs from the set that made the files, or
+  a supplement's hint queued the job, `knownUpdated` is not sent.
 - **Merging** folds one book into another. The target keeps its id — so OPDS entries, read
   progress, and download history stay attached — and gains every source the other had. The
   person picks whose files and description survive, and whether to follow the other book's

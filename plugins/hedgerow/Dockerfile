@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
 #
-# The Hedgerow plugin image. FanFicFare, discord.py, and everything else Python live in here
-# and nowhere else — Bindery's own image stays a clean `aspnet` base with no interpreter. The
-# one difference from the FanFicFare plugin is that this container's /work volume holds
-# *durable* state (an SQLite DB of ingested chapters and channel bindings under /work/data),
-# not just disposable scratch, so the volume is expected to persist across restarts.
+# The Hedgerow plugin image. discord.py and everything else Python live in here and nowhere
+# else — Bindery's own image stays a clean `aspnet` base with no interpreter. There is no
+# downloader in it: Hedgerow is a supplement (protocol 3.9), handed the book another plugin
+# fetched. This container's /work volume holds *durable* state (an SQLite DB of ingested
+# chapters and channel bindings under /work/data), not just disposable scratch, so the volume
+# is expected to persist across restarts.
 
 FROM python:3.12-slim AS base
 
@@ -27,15 +28,15 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 FROM base AS runtime
 
 LABEL org.opencontainers.image.title="Bindery plugin: Hedgerow" \
-      org.opencontainers.image.description="Reconciles a web serial from Royal Road and Discord advance-copy EPUBs into one ordered EPUB, over the Bindery plugin protocol." \
+      org.opencontainers.image.description="Adds Discord advance-copy chapters to a web serial another Bindery plugin downloaded, merged into one ordered EPUB." \
       org.opencontainers.image.source="https://github.com/OWNER/bindery" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN --mount=type=bind,from=deps,source=/wheels,target=/wheels \
     pip install --no-index --find-links=/wheels /wheels/*.whl
 
-# Runs unprivileged. /work is the only writable path; unlike the FanFicFare plugin it keeps
-# durable state under /work/data, so mount a persistent volume here in production.
+# Runs unprivileged. /work is the only writable path; it keeps durable state under
+# /work/data, so mount a persistent volume here in production.
 RUN useradd --system --create-home --uid 10001 bindery \
     && mkdir -p /work \
     && chown -R bindery:bindery /work

@@ -20,8 +20,10 @@ Exit code is `0` when every check passed and `1` otherwise, so it drops straight
 | `--download-url URL` | A URL the plugin claims. Unlocks the real-download, artifact, and cleanup checks — without it, only the stream's *shape* is verified. |
 | `--config KEY=VALUE` | Plugin config, repeatable. Site credentials go here. |
 | `--action-input ACTION:KEY=VALUE` | Input for a declared action, repeatable. Unlocks `actions.invoke`. |
+| `--supplement-url URL` | A URL the plugin supplements (§3.9). Unlocks `supplement.real`: upload a base, supplement it, fetch what comes back. |
+| `--supplement-base PATH` | The EPUB to upload as that base. Defaults to a fabricated one-chapter book. |
 | `--download-timeout SECONDS` | Default 300. Real fetches of long works need more. |
-| `--only NAME_OR_GROUP` | Run one check or one group (`health`, `manifest`, `probe`, `download`, `artifacts`, `jobs`, `actions`, `ui`). |
+| `--only NAME_OR_GROUP` | Run one check or one group (`health`, `manifest`, `probe`, `download`, `artifacts`, `jobs`, `actions`, `supplement`, `ui`). |
 | `--stub-ui-mode MODE` | With `--self-test`, which UI tier the stub presents: `fragment` (default) or `sandboxed`. |
 | `--list` | Print every check and what it asserts. |
 
@@ -46,6 +48,7 @@ python tests/conformance/run.py --self-test --stub-ui-mode sandboxed
 run.py               entry point, argument parsing, self-test bootstrap
 harness.py           HTTP client, NDJSON reader, check registry, runner
 checks_protocol.py   sections 2-5, 7-9 of docs/PLUGIN-PROTOCOL.md
+checks_supplement.py section 3.9 — supplements (base upload, stream, declining)
 checks_ui.py         docs/PLUGIN-UI.md — both UI tiers
 vectors/xss.json     shared XSS corpus (also read by the host's sanitizer tests)
 stub/stub_plugin.py  a complete, correct plugin in ~450 stdlib lines, in either UI tier

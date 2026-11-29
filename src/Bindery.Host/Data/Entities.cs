@@ -74,6 +74,39 @@ public class BookEntity
     public List<ShelfEntryEntity> Shelf { get; set; } = new();
 
     public List<BookSourceEntity> Sources { get; set; } = new();
+
+    public List<BookSupplementEntity> Supplements { get; set; } = new();
+}
+
+/// <summary>
+/// One supplement plugin's standing on one book (protocol §3.9): what a person said about it,
+/// and whether it shaped the book's current files.
+/// </summary>
+/// <remarks>
+/// A book with no row for a supplement is <c>auto</c> and was not supplemented by it; a row
+/// exists only to record something else. Mirrored in the sidecar's <c>supplements</c>, so a
+/// rescan rebuilds it.
+/// </remarks>
+public class BookSupplementEntity
+{
+    public int Id { get; set; }
+
+    public Guid BookId { get; set; }
+
+    public BookEntity Book { get; set; } = null!;
+
+    [MaxLength(64)]
+    public string Plugin { get; set; } = string.Empty;
+
+    /// <summary><c>auto</c>, <c>on</c>, or <c>off</c> — <c>Bindery.Core.Routing.SupplementMode</c>'s wire form.</summary>
+    [MaxLength(8)]
+    public string Mode { get; set; } = "auto";
+
+    /// <summary>
+    /// When this supplement last produced the book's files. Null when the current files are
+    /// not its work — it declined, was off, or has never run.
+    /// </summary>
+    public DateTimeOffset? AppliedAt { get; set; }
 }
 
 /// <summary>

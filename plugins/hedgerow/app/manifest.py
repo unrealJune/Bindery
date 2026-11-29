@@ -1,16 +1,18 @@
 """The manifest.
 
-Unlike the FanFicFare plugin, the match list is fixed rather than read out of a library:
-Hedgerow serves exactly one serial, from Royal Road and its hungryshedgerow.net mirror.
+Hedgerow is a supplement (PLUGIN-PROTOCOL.md §3.9): it claims no downloads — top-level
+`matches` is empty and there is no probe — and instead names the books it adds to. Bindery
+fetches the serial through whichever plugin reads its site and hands the result here.
 """
 
 from __future__ import annotations
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
-# Royal Road fiction and chapter pages, and the author's own mirror. Anchored, www optional,
-# and the domain must be followed by a path/query boundary so 'royalroad.com.evil' cannot match.
-MATCHES = [
+# Books Hedgerow adds to automatically: Royal Road fiction pages and the author's own mirror.
+# Anchored, www optional, and the domain must be followed by a path/query boundary so
+# 'royalroad.com.evil' cannot match. Any other URL is the book page's "Always on" away.
+SUPPLEMENT_MATCHES = [
     r"^https?://(www\.)?royalroad\.com/fiction/\d+[/?]?",
     r"^https?://(www\.)?hungryshedgerow\.net[/?]",
 ]
@@ -21,35 +23,15 @@ CONFIG = [
         "label": "Discord bot token",
         "type": "secret",
         "help": "Enables ingesting advance-copy EPUBs. The bot needs the MESSAGE CONTENT "
-                "privileged intent. Leave blank to run Royal-Road-only.",
+                "privileged intent. Without it Hedgerow has nothing to add.",
     },
     {
         "key": "discord_channels",
         "label": "Discord channel IDs",
         "type": "string",
-        "help": "Comma-separated channel IDs to watch. A Royal Road URL posted in a channel "
-                "binds it to that work; EPUBs posted afterwards attach to it.",
+        "help": "Comma-separated channel IDs to watch. A Royal Road or hungryshedgerow.net URL "
+                "posted in a channel binds it to that work; EPUBs posted afterwards attach to it.",
         "placeholder": "112233445566778899, 998877665544332211",
-    },
-    {
-        "key": "hedgerow_password",
-        "label": "hungryshedgerow.net password",
-        "type": "secret",
-        "help": "Optional. Only needed if the mirror gates chapters behind a post password.",
-    },
-    {
-        "key": "is_adult",
-        "label": "Confirm adult status",
-        "type": "bool",
-        "default": "false",
-        "help": "Royal Road gates some mature works behind an age confirmation.",
-    },
-    {
-        "key": "user_agent",
-        "label": "User agent",
-        "type": "string",
-        "help": "Override the browser identity presented to Royal Road. Leave blank unless a "
-                "fetch is being refused.",
     },
 ]
 
@@ -66,7 +48,7 @@ ADMIN_PATHS = [
     "/api/binding",
     "/api/chapter",
 ]
-ADMIN_ACTIONS = {"forget"}
+ADMIN_ACTIONS = {"forget", "link"}
 
 
 def is_admin_path(route: str) -> bool:
@@ -92,18 +74,27 @@ ACTIONS = [
         "output": {"kind": "list", "itemAction": "download"},
     },
     {
-        "name": "rescan",
-        "label": "Rescan Royal Road",
-        "description": "Re-fetch a work from Royal Road and reconcile it with what Discord has "
-                       "supplied, without waiting for the host's update schedule.",
+        "name": "link",
+        "label": "Link a URL to a work",
+        "access": "admin",
+        "description": "Tell Hedgerow that a book fetched from another URL is a work it tracks — "
+                       "say, the mirror's table of contents for a work bound in Discord by its "
+                       "Royal Road URL. Books are matched by URL, never by title.",
         "input": [
             {
-                "key": "url",
-                "label": "Royal Road URL",
+                "key": "work",
+                "label": "URL the work is tracked by",
                 "type": "url",
                 "required": True,
                 "placeholder": "https://www.royalroad.com/fiction/12345",
-            }
+            },
+            {
+                "key": "url",
+                "label": "URL to link",
+                "type": "url",
+                "required": True,
+                "placeholder": "https://hungryshedgerow.net/table-of-contents/",
+            },
         ],
         "output": {"kind": "message"},
     },
@@ -144,24 +135,26 @@ def build_manifest() -> dict:
         "displayName": "Hedgerow",
         "version": VERSION,
         "homepage": "https://www.royalroad.com/",
-        "description": "Reconciles a web serial from Royal Road and Discord advance-copy "
-                       "EPUBs into a single, correctly ordered book.",
-        # Higher than FanFicFare's 100: FanFicFare also claims royalroad.com, but for this
-        # serial Hedgerow's two-source merge must win the routing tiebreak.
-        "priority": 200,
-        "matches": MATCHES,
+        "description": "Adds Discord advance-copy chapters to a web serial another plugin "
+                       "downloaded, merged into a single, correctly ordered book.",
+        # Claims no downloads: the serial is fetched by whichever plugin reads its site.
+        "priority": 0,
+        "matches": [],
         "formats": ["epub"],
         "capabilities": {
-            "probe": True,
-            "update": True,
+            "probe": False,
+            "update": False,
             "metadata": True,
-            "cover": True,
+            "cover": False,
             "cancel": True,
+            # Protocol 3.9: handed the base book, returns it with the Discord chapters merged in.
+            "supplement": True,
             # Protocol 3.7. Discord delivers chapters whenever the author posts, which no
             # amount of polling can predict, so this is the one plugin that genuinely has
             # something to say between requests.
             "notify": True,
         },
+        "supplement": {"matches": SUPPLEMENT_MATCHES},
         "config": CONFIG,
         "actions": ACTIONS,
         "ui": UI,
