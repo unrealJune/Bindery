@@ -145,7 +145,15 @@ class GatewayErrors(unittest.TestCase):
         # Captured: the gateway's answer for nypl, which is not a public BiblioCommons catalog.
         reply = Response(403, "https://gateway", b'{"error":{"code":"not_available","message":"This library is not available yet."}}')
         self.assertEqual("not_found", classify(reply).code)
-        self.assertEqual("auth_required", classify(Response(401, "https://gateway", b'{"error":{"classification":"invalid_token"}}')).code)
+
+    def test_a_refused_session_is_never_reported_as_a_bad_pin(self):
+        from app.web import SESSION_REFUSED, Response, classify, to_protocol
+        # A 401/403 from the gateway says the session was refused. Only the sign-in form can
+        # say the PIN is wrong, so this must never reach the host as auth_required.
+        for status in (401, 403):
+            error = classify(Response(status, "https://gateway", b'{"error":{"classification":"invalid_token"}}'))
+            self.assertEqual(SESSION_REFUSED, error.code)
+            self.assertEqual(("network", True), (to_protocol(error).code, to_protocol(error).retryable))
 
 
 if __name__ == "__main__":

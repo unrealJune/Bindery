@@ -51,9 +51,12 @@ def build_manifest() -> dict:
                             ".bibliocommons.com in your library's catalog address.",
                 },
                 {
+                    # A secret, like the PIN: the two together are the credential, so the
+                    # host encrypts the number at rest and never renders it back. The card's
+                    # last four digits come back from verify as its display name.
                     "key": "card",
                     "label": "Library card number",
-                    "type": "string",
+                    "type": "secret",
                     "required": True,
                     "placeholder": "e.g. 1000012345678",
                 },

@@ -35,21 +35,31 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from . import catalog
 from .libraries import Library
-from .web import Browser, SiteError
+from .web import SESSION_REFUSED, Browser, SiteError
 
 log = logging.getLogger("bindery.bibliocommons")
 
-SESSION_TTL = 20 * 60
+# How long a signed-in session is reused. Long on purpose: every sign-in is a chance for the
+# library's bot defences (or a bad moment on its side) to answer with something other than
+# the dashboard, and the host syncs every half hour — a 20-minute TTL meant a fresh sign-in
+# on every single sync, ~48 a day per card. Reuse is safe because an expired session cannot
+# pass for an empty account: the gateway answers 401 without a valid session (verified), the
+# plugin then signs in again once, and a listing that is not recognizably a listing is an
+# error, never "no holds" (see _collect). The library's own cookie expiry wins when sooner.
+SESSION_TTL = float(os.environ.get("BIBLIOCOMMONS_SESSION_TTL", str(6 * 60 * 60)))
+# Margin before the library's cookie expiry, so a session is not used in its last minutes.
+EXPIRY_MARGIN = 5 * 60
 PAGE_SIZE = 50
 MAX_PAGES = 20
 
@@ -102,10 +112,15 @@ class Session:
     account_id: str
     fingerprint: str
     created: float = field(default_factory=time.monotonic)
+    lifetime: float = SESSION_TTL
+    # Set when the session is handed out from the cache rather than straight from a sign-in,
+    # so a refusal can be told apart: a reused session may simply have expired; one that was
+    # signed in a moment ago and is refused anyway has a different problem.
+    reused: bool = False
 
     @property
     def fresh(self) -> bool:
-        return time.monotonic() - self.created < SESSION_TTL
+        return time.monotonic() - self.created < self.lifetime
 
     def headers(self) -> dict:
         headers = {"Accept": "application/json"}
@@ -129,22 +144,66 @@ class Sessions:
 
     def __init__(self) -> None:
         self._sessions: Dict[str, Session] = {}
+        self._signing_in: Dict[str, threading.Lock] = {}
         self._lock = threading.Lock()
 
     def get(self, account_id: str, library: Library, card: str, pin: str, *, fresh: bool = False) -> Session:
         fingerprint = hashlib.sha256(f"{library.slug}\0{card}\0{pin}".encode()).hexdigest()
         with self._lock:
-            existing = self._sessions.get(account_id)
-        if existing and not fresh and existing.fresh and existing.fingerprint == fingerprint:
-            return existing
-        session = login(library, card, pin, fingerprint)
-        with self._lock:
-            self._sessions[account_id] = session
-        return session
+            gate = self._signing_in.setdefault(account_id, threading.Lock())
+        # One sign-in per account at a time: a background sync and a "Sync now" arriving
+        # together must not become two logins, and the second waits to reuse the first's.
+        with gate:
+            with self._lock:
+                existing = self._sessions.get(account_id)
+            if existing and existing.fingerprint == fingerprint and existing.fresh:
+                if not fresh:
+                    existing.reused = True
+                    return existing
+                if time.monotonic() - existing.created < 5:
+                    # Another thread signed in while this one waited for the gate.
+                    return existing
+            session = login(library, card, pin, fingerprint)
+            with self._lock:
+                self._sessions[account_id] = session
+            return session
 
     def forget(self, account_id: str) -> None:
         with self._lock:
             self._sessions.pop(account_id, None)
+
+
+def with_session(sessions: Sessions, account_id: str, library: Library, card: str, pin: str, fn):
+    """Runs fn(session), signing in again once if the library has dropped the session.
+
+    A refusal from the gateway never becomes ``auth_required``: the credentials are only ever
+    judged by the sign-in form (``login``). A reused session that is refused has most likely
+    expired, so it is replaced and the call made again. A session that was signed in moments
+    ago and is refused anyway means the library is blocking or failing — retryable, and
+    nothing the person could fix by retyping their PIN.
+    """
+    session = sessions.get(account_id, library, card, pin)
+    try:
+        return fn(session)
+    except SiteError as exc:
+        if exc.code != SESSION_REFUSED:
+            raise
+        if not session.reused:
+            raise _refused_while_signed_in(exc)
+        log.info("%s dropped a reused session (HTTP %s); signing in again", library.slug, exc.status)
+        sessions.forget(account_id)
+    session = sessions.get(account_id, library, card, pin, fresh=True)
+    try:
+        return fn(session)
+    except SiteError as exc:
+        if exc.code != SESSION_REFUSED:
+            raise
+        raise _refused_while_signed_in(exc)
+
+
+def _refused_while_signed_in(exc: SiteError) -> SiteError:
+    return SiteError("network", f"signed in, but the library refused to show the account (HTTP {exc.status})",
+                     retryable=True, status=exc.status)
 
 
 def credentials(fields: dict) -> Tuple[str, str]:
@@ -156,40 +215,87 @@ def credentials(fields: dict) -> Tuple[str, str]:
 
 
 def login(library: Library, card: str, pin: str, fingerprint: str) -> Session:
+    """Signs in, or raises. Only a refusal of the credentials themselves is ``auth_required``.
+
+    The host stops syncing a card that keeps answering ``auth_required`` and asks the person
+    for the PIN again, so the code is reserved for the one outcome that proves the PIN wrong:
+    the library showing its sign-in form again. Everything else that can go wrong here — an
+    error page, a bot check, a 403 from a firewall, a page with no session cookie — is the
+    library having a bad moment, reported as retryable so the host simply tries later. Before
+    Nov 2026 those all read as "wrong PIN" and parked cards for days during library outages.
+    """
     browser = Browser()
     url = f"{library.catalog}/user/login?destination=%2Fuser_dashboard"
 
     # Ask for HTML explicitly: with the client's default Accept (JSON first) the site answers
     # with a JSON modal fragment whose markup is escaped and carries no form token.
-    page = browser.request("GET", url, headers=HTML_HEADERS)
+    page = _sign_in_request(library, browser, "GET", url, headers=HTML_HEADERS)
     token = find_token(page.text)
     if not token:
+        log.warning("sign-in to %s: no form token on the sign-in page (HTTP %d, %s)",
+                    library.slug, page.status, _where(page.url))
         raise SiteError("parse", "the library's sign-in page has changed; no form token was found")
 
-    reply = browser.request("POST", url, form={
+    reply = _sign_in_request(library, browser, "POST", url, form={
         "utf8": "✓",
         "authenticity_token": token,
         "name": card,
         "user_pin": pin,
         "local": "false",
-    }, headers=HTML_HEADERS, ok=(200,))
+    }, headers=HTML_HEADERS)
 
-    # A failed sign-in renders the form again; a successful one lands on the dashboard and
-    # sets a session cookie. Either signal alone is accepted as success, both absent is not.
-    signed_in = browser.cookie("bc_access_token") or browser.cookie("session_id")
-    if not signed_in or "/user/login" in reply.url and 'name="user_pin"' in reply.text:
-        raise SiteError("auth_required", "the library did not accept that card number and PIN")
+    form_again = "/user/login" in reply.url and 'name="user_pin"' in reply.text
+    access_token = browser.cookie("bc_access_token")
+    if form_again and not access_token:
+        # The one definite answer: the library looked at the card and PIN and said no.
+        log.warning("sign-in to %s refused: the library showed its sign-in form again", library.slug)
+        raise SiteError("auth_required", "the library did not accept that card number and PIN", retryable=False)
+
+    if not (access_token or browser.cookie("session_id")):
+        log.warning("sign-in to %s inconclusive: no session cookie after the form (HTTP %d, %s)",
+                    library.slug, reply.status, _where(reply.url))
+        raise SiteError("network", f"the library's sign-in did not complete (landed on {_where(reply.url)})",
+                        retryable=True)
 
     account_id = _account_id(browser, reply.text, card)
     if not account_id:
         # The legacy dashboard carries no account; the /v2/ pages embed the state that does.
-        state = browser.request("GET", f"{library.catalog}/v2/holds", headers=HTML_HEADERS)
+        state = _sign_in_request(library, browser, "GET", f"{library.catalog}/v2/holds", headers=HTML_HEADERS)
         account_id = _account_id(browser, state.text, card)
     if not account_id:
+        log.warning("sign-in to %s: signed in, but no account matching the card was on the page", library.slug)
         raise SiteError("parse", "signed in, but could not find this card's account id on the dashboard")
 
-    log.info("signed in to %s", library.slug)  # never the card number
-    return Session(library=library, browser=browser, account_id=account_id, fingerprint=fingerprint)
+    lifetime = _lifetime(browser)
+    log.info("signed in to %s; reusing the session for up to %d min", library.slug, lifetime // 60)  # never the card
+    return Session(library=library, browser=browser, account_id=account_id, fingerprint=fingerprint,
+                   lifetime=lifetime)
+
+
+def _sign_in_request(library: Library, browser: Browser, method: str, url: str, **kwargs):
+    """A request during sign-in, where a 401/403 is a firewall or an outage, never the PIN."""
+    try:
+        return browser.request(method, url, **kwargs)
+    except SiteError as exc:
+        if exc.code == SESSION_REFUSED:
+            log.warning("sign-in to %s: the library refused the %s (HTTP %s)", library.slug,
+                        "form" if method == "POST" else "sign-in page", exc.status)
+            raise SiteError("network", f"the library's sign-in page refused the request (HTTP {exc.status}); "
+                                       "it may be down or checking for bots", retryable=True, status=exc.status)
+        log.warning("sign-in to %s failed: %s", library.slug, exc)
+        raise
+
+
+def _lifetime(browser: Browser) -> float:
+    expires = getattr(browser, "cookie_expires", lambda _: None)("bc_access_token")
+    if not expires:
+        return SESSION_TTL
+    return max(60.0, min(SESSION_TTL, expires - time.time() - EXPIRY_MARGIN))
+
+
+def _where(url: str) -> str:
+    """Just the path of a URL, for a log line or a message: never the query string."""
+    return urlsplit(url).path or "/"
 
 
 def _account_id(browser: Browser, dashboard: str, card: str) -> Optional[str]:
@@ -267,8 +373,13 @@ def _collect(session: Session, kind: str) -> Tuple[List[dict], Dict[str, dict]]:
         # Live gateway: ``borrowing.<kind>.{items, pagination}``. The top-level ``<kind>.results``
         # shape is kept for older responses. Reading only the latter lost the pagination, so a
         # card with more than one page would have been reported as complete after the first.
-        listing = (body.get("borrowing") or {}).get(kind) or body.get(kind) or {}
-        order = (listing.get("items") or listing.get("results")) if isinstance(listing, dict) else None
+        listing = (body.get("borrowing") or {}).get(kind) or body.get(kind)
+        if not isinstance(listing, dict) or not any(key in listing for key in ("items", "results", "pagination")):
+            # A JSON body that is not a listing — an error envelope with a 200, a page for a
+            # session the gateway no longer recognises — must never read as "no holds": the
+            # host would conclude every hold had ended and mail the person about each one.
+            raise SiteError("parse", f"the library's answer for {kind} was not a list of {kind}")
+        order = listing.get("items") or listing.get("results")
         ids = [str(i) for i in order] if isinstance(order, list) else list(table.keys())
         for entry_id in ids:
             entry = table.get(entry_id)
@@ -276,7 +387,7 @@ def _collect(session: Session, kind: str) -> Tuple[List[dict], Dict[str, dict]]:
                 raise SiteError("parse", f"the library listed a {kind[:-1]} it did not describe")
             entries.append({**entry, "_id": entry_id})
 
-        pagination = (listing.get("pagination") if isinstance(listing, dict) else None) or body.get("pagination") or {}
+        pagination = listing.get("pagination") or body.get("pagination") or {}
         pages = pagination.get("pages") if isinstance(pagination, dict) else None
         if not isinstance(pages, int) or page >= pages:
             return entries, bibs
@@ -400,6 +511,14 @@ def cancel_hold(session: Session, hold_id: str) -> None:
         "DELETE", f"{session.library.gateway}/holds?locale=en-US",
         json_body={"holdIds": [hold_id], "accountId": session.account_id},
         headers=session.headers(), ok=(200, 202, 204))
+
+
+# Each operation the manifest may list, and what carries it out. Dispatching on this table,
+# rather than calling one function whatever the URL said, is what keeps a future "suspend"
+# in the manifest from quietly cancelling the person's hold.
+HOLD_OPERATIONS = {
+    "cancel": cancel_hold,
+}
 
 
 def _hold_refusal(reply) -> SiteError:

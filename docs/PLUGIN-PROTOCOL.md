@@ -654,9 +654,31 @@ circulation:
 | `hold_limit` | no | The account has reached the library's hold limit. |
 | `account_blocked` | no | The library has blocked the account — fines, an expired card. |
 
-`auth_required` means the account's credentials were refused, and is how the host learns to
-ask the person to re-enter them. Every circulation call is synchronous and **MUST** finish
-within the action timeout (§9).
+`auth_required` means the library refused the account's credentials, and is how the host
+learns to ask the person to re-enter them. Because a host stops contacting the library for an
+account it believes has a wrong PIN, and because repeated failed sign-ins lock library cards,
+the code is reserved for that one conclusion:
+
+- A plugin **MUST** answer `auth_required` only when the library has judged the credentials
+  and rejected them — its sign-in form refused them — or when required credentials are
+  missing from `fields`.
+- A plugin **MUST NOT** answer `auth_required` for a failure that says nothing about the
+  credentials: an error or maintenance page in place of the sign-in form, a bot check or
+  firewall refusal (a 401/403 *during* sign-in), a sign-in that ends without a session for no
+  stated reason, or a 401/403 on a request made with a session the plugin had just signed in.
+  Those are `network` or `rate_limited`, retryable.
+- A session that the library stops honouring is the plugin's to replace: sign in again and
+  repeat the request once, as any client would, before answering at all.
+- A plugin that cannot tell **MAY** answer `auth_required` with `retryable: true`; a host
+  treats that as transient, not as a refusal.
+
+A host **SHOULD NOT** stop syncing an account on a single `auth_required`, **MUST** bound how
+many sign-ins it causes with refused credentials before waiting for the person, and **SHOULD**
+tell the person when it stops.
+
+Every circulation call is synchronous and **MUST** finish within the action timeout (§9) — and
+**SHOULD** stop its own outbound requests at that deadline rather than only abandoning the
+response, so a slow library is not hit by work nobody is waiting for.
 
 ---
 
@@ -925,5 +947,6 @@ not a framework, not a base image.
 | 1 (additive) | Actions may opt into unified keyword search with `search: true` (§5). Absent means false; older hosts still render these as ordinary actions. No new endpoint or protocol version is needed. |
 | 1 (additive) | `capabilities.notify` and §3.7 added — a plugin that learns of new content out-of-band may POST a contentless hint to Bindery, which decides whether to queue an update. No version bump: the capability defaults to `false`, the advertising headers are optional, and a host that serves no endpoint simply omits them. The host's update schedule remains the backstop, so the feature is an optimization and never a correctness requirement. |
 | 1 (additive) | `capabilities.circulation`, the manifest's `circulation` block, and §3.8 added — library search, holds, and loans, with per-person accounts and an explicit `physical`/`digital` medium on every item. New error codes `not_holdable`, `already_held`, `hold_limit`, `account_blocked`; older hosts already treat unknown codes as `internal`. No version bump: the capability defaults to `false`, a host that does not implement it never calls the new endpoints, and a circulation plugin still serves every required endpoint. |
+| 1 (additive) | §3.8 pins down `auth_required` for circulation: only a refusal of the credentials by the library, never an outage, bot check, or refused session; `retryable: true` on it means "unsure" and is transient; a plugin re-establishes a dropped session itself; hosts bound refused sign-ins and tell the person. No version bump: a plugin that already used the code only for refused credentials is unchanged, and the host rules only make a host more patient. |
 | 1 (additive) | `ui.mode: "sandboxed"` added — a full document in an opaque-origin iframe, plugin JavaScript permitted, host communication via the `postMessage` bridge. `fragment` deprecated but unchanged. `iframe` becomes a deprecated alias for `sandboxed`. No version bump: unknown `ui.mode` values already degrade to `declarative`. |
 | 1 (additive) | Several people per installation (§2.3). New headers `X-Bindery-User` and `X-Bindery-Role`; config `scope` (§4.1); `access` on actions and `ui.nav` entries; `ui.adminPaths`. No version bump: every new member is optional with a default that reproduces the old behaviour — `scope` defaults to `install`, `access` to `member` — and an older plugin that ignores the headers still works, with all of its configuration shared as before. |

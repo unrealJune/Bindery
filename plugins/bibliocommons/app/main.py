@@ -26,7 +26,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import account, catalog, libraries
+from . import account, catalog, libraries, web
 from .manifest import VERSION, build_manifest
 from .web import Browser, SiteError
 
@@ -160,17 +160,46 @@ def ok(payload: dict) -> JSONResponse:
 
 
 def refused(exc: SiteError) -> JSONResponse:
+    exc = web.to_protocol(exc)
     return JSONResponse({"status": "error", "error": {
         "code": exc.code, "message": exc.message, "retryable": exc.retryable}},
         headers={"Cache-Control": "no-store"})
 
 
+def _bounded(fn, *args):
+    with web.deadline(CALL_TIMEOUT - 1):
+        return fn(*args)
+
+
 async def run(fn, *args):
-    """Blocking library I/O off the event loop, bounded by the host's timeout."""
+    """Blocking library I/O off the event loop, bounded by the host's timeout.
+
+    The deadline inside the thread is what actually stops the work: ``wait_for`` only stops
+    waiting for it, and is kept as the backstop for a request already in flight.
+    """
     try:
-        return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=CALL_TIMEOUT)
+        return await asyncio.wait_for(asyncio.to_thread(_bounded, fn, *args), timeout=CALL_TIMEOUT)
     except asyncio.TimeoutError:
         raise SiteError("network", "the library took too long to answer")
+
+
+async def call(operation: str, acct: "Account", fn, *args):
+    """Runs one circulation call, logging how it went — the library, never the card or PIN.
+
+    Before this, failures were logged nowhere in the plugin and the host replaced the
+    plugin's words with its own, so an outage and a wrong PIN looked identical in the logs.
+    """
+    started = time.monotonic()
+    library = str(acct.fields.get("library") or "?")[:40]
+    try:
+        result = await run(fn, *args)
+    except SiteError as exc:
+        sent = web.to_protocol(exc)
+        log.warning("%s at %s failed after %.1fs: %s%s (%s)", operation, library, time.monotonic() - started,
+                    sent.code, "" if sent.retryable else ", not retryable", sent.message)
+        raise
+    log.info("%s at %s ok in %.1fs", operation, library, time.monotonic() - started)
+    return result
 
 
 def _library(fields: dict) -> libraries.Library:
@@ -186,15 +215,9 @@ def _signed_in(acct: Account, *, fresh: bool = False) -> account.Session:
 
 
 def _with_session(acct: Account, fn):
-    """Runs fn(session), signing in again once if the library has dropped the session."""
-    session = _signed_in(acct)
-    try:
-        return fn(session)
-    except SiteError as exc:
-        if exc.code != "auth_required":
-            raise
-        sessions.forget(acct.id)
-        return fn(_signed_in(acct, fresh=True))
+    """Runs fn(session) for the account; see account.with_session for the re-login rules."""
+    card, pin = account.credentials(acct.fields)
+    return account.with_session(sessions, acct.id, _library(acct.fields), card, pin, fn)
 
 
 def _search(library: libraries.Library, query: str, medium: str, page: int) -> dict:
@@ -254,7 +277,7 @@ def _verify(acct: Account) -> dict:
 @app.post("/bindery/v1/circulation/verify", dependencies=[Depends(require_token)])
 async def verify(body: AccountRequest) -> JSONResponse:
     try:
-        return ok(await run(_verify, body.account))
+        return ok(await call("verify", body.account, _verify, body.account))
     except SiteError as exc:
         return refused(exc)
 
@@ -263,7 +286,8 @@ async def verify(body: AccountRequest) -> JSONResponse:
 async def search(body: SearchRequest) -> JSONResponse:
     try:
         # Search needs the library, never the credentials (protocol §3.8).
-        return ok(await run(_search, _library(body.account.fields), body.query, body.medium, body.page))
+        return ok(await call("search", body.account, _search, _library(body.account.fields), body.query,
+                             body.medium, body.page))
     except SiteError as exc:
         return refused(exc)
 
@@ -271,7 +295,7 @@ async def search(body: SearchRequest) -> JSONResponse:
 @app.post("/bindery/v1/circulation/snapshot", dependencies=[Depends(require_token)])
 async def snapshot(body: AccountRequest) -> JSONResponse:
     try:
-        result = await run(_with_session, body.account, account.snapshot)
+        result = await call("snapshot", body.account, _with_session, body.account, account.snapshot)
         return ok({k: v for k, v in result.items() if k != "status"})
     except SiteError as exc:
         return refused(exc)
@@ -280,8 +304,8 @@ async def snapshot(body: AccountRequest) -> JSONResponse:
 @app.post("/bindery/v1/circulation/holds", dependencies=[Depends(require_token)])
 async def place_hold(body: PlaceHoldRequest) -> JSONResponse:
     try:
-        await run(_with_session, body.account,
-                  lambda session: account.place_hold(session, body.itemId, body.pickupLocationId))
+        await call("place hold", body.account, _with_session, body.account,
+                   lambda session: account.place_hold(session, body.itemId, body.pickupLocationId))
         return ok({})
     except SiteError as exc:
         return refused(exc)
@@ -289,10 +313,12 @@ async def place_hold(body: PlaceHoldRequest) -> JSONResponse:
 
 @app.post("/bindery/v1/circulation/holds/{hold_id}/{operation}", dependencies=[Depends(require_token)])
 async def hold_operation(hold_id: str, operation: str, body: HoldOperationRequest) -> JSONResponse:
-    if operation not in build_manifest()["circulation"]["holdOperations"]:
+    perform = account.HOLD_OPERATIONS.get(operation)
+    if perform is None or operation not in build_manifest()["circulation"]["holdOperations"]:
         raise HTTPException(status_code=404, detail=f"hold operation {operation!r} is not supported")
     try:
-        await run(_with_session, body.account, lambda session: account.cancel_hold(session, hold_id))
+        await call(f"{operation} hold", body.account, _with_session, body.account,
+                   lambda session: perform(session, hold_id))
         return ok({})
     except SiteError as exc:
         return refused(exc)
