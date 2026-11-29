@@ -18,7 +18,7 @@ class AdminSplitTests(unittest.TestCase):
                 self.assertTrue(is_admin_path(route))
 
     def test_what_a_member_reads_is_not(self):
-        for route in ("", "/", "api/state", "api/chapters", "app.js", "style.css", "sourcesx"):
+        for route in ("", "/", "api/state", "api/chapters", "api/refresh", "app.js", "style.css", "sourcesx"):
             with self.subTest(route=route):
                 self.assertFalse(is_admin_path(route))
 
@@ -60,6 +60,14 @@ class SupplementManifestTests(unittest.TestCase):
         names = {action["name"] for action in build_manifest()["actions"]}
         self.assertNotIn("rescan", names)
         self.assertIn("link", names)
+
+    def test_no_action_offers_a_download_hedgerow_cannot_make(self):
+        # 'pending' listed works with a Download button that routed to a scrape Royal Road
+        # blocks. Search stays: the Search page needs it, and it prefers the filed URL.
+        actions = build_manifest()["actions"]
+        self.assertNotIn("pending", {action["name"] for action in actions})
+        downloads = [a["name"] for a in actions if a.get("output", {}).get("itemAction") == "download"]
+        self.assertEqual(["search"], downloads)
 
 
 if __name__ == "__main__":

@@ -164,10 +164,19 @@ It is debounced — a forwarded batch is one call — and entirely best-effort. 
 update schedule is the backstop, so a hint that never lands costs latency, never
 correctness. That is why nothing here retries.
 
+When you don't want to wait for the schedule, **Update book in Bindery** on the Chapters
+screen sends the same hint immediately, with no debounce, and shows what Bindery answered —
+queued, or why not ("no filed book has that source", "an update for this book is already
+queued or was just run", a stale token after a Bindery restart). The last answer for each
+work stays under the header, so it is also how you find out why an automatic hint didn't
+land. Bindery still decides: it rate-limits, and only refreshes a book Hedgerow has already
+supplemented, so a work Bindery has never filed with Hedgerow's chapters says so instead.
+
 ## The actions
 
-- **`pending`** — works that have ingested chapters but have not been downloaded into the
-  library yet, each with a Download button.
+- **`search`** — Bindery's Search page includes ingested works; choosing one downloads it
+  through the plugin that reads its site. (0.3.0's `pending` list is gone: its Download
+  buttons pointed at a scrape Hedgerow no longer does.)
 - **`link`** — tie a further URL to a tracked work, so a book downloaded from it is
   recognised. For a work bound in Discord by its Royal Road URL and downloaded from the
   mirror, link the mirror's URL to it. A URL already naming another work is refused, not
@@ -190,7 +199,9 @@ Two screens:
 
 - **Chapters** — every chapter with its source (downloaded base vs Discord EPUB), drag-and-drop
   reordering via the native HTML5 drag-and-drop API, and per-chapter number pinning. A *Clear
-  overrides* button drops back to automatic ordering.
+  overrides* button drops back to automatic ordering. *Update book in Bindery* asks Bindery
+  to rebuild the book now (see above); anyone can press it, since it changes nothing
+  Bindery's own rate limit doesn't already allow.
 - **Sources** — the Discord bot's connection state, the channels it watches, the known
   works, and the channel→work bindings. Each work can be forgotten and each binding
   unbound from here; both are armed by a first click and performed by a second, because a

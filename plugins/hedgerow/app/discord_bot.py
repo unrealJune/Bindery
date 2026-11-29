@@ -24,7 +24,7 @@ import re
 import tempfile
 from typing import List, Optional, Set
 
-from . import epub, merge, urls
+from . import epub, merge, notify, urls
 from .store import DATA_DIR, SOURCE_DISCORD, Store
 
 log = logging.getLogger("bindery.hedgerow")
@@ -207,9 +207,7 @@ class BotManager:
             # The host cannot have known this arrived, so tell it (protocol 3.7). Debounced
             # and best-effort: if it never lands, the update schedule still gets there.
             work = self._store.get_work(work_id)
-            # Named the way Bindery files the book (protocol 3.7), once a supplement has told
-            # us; until then the work's own URL, which Bindery may not know yet.
-            url = (work.bindery_url or work.source_url or work.hedgerow_url) if work else None
+            url = notify.target_url(work)
             if url and self._notifier is not None:
                 self._notifier.schedule(url, reason=f"{added} new chapter(s) from Discord")
 

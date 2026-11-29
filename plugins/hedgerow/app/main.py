@@ -269,14 +269,12 @@ async def run_action(action: str, body: ActionRequest, request: Request) -> dict
         query = str(body.input.get("q") or "").strip()
         if not query:
             raise HTTPException(status_code=422, detail="q is required")
-        return _pending(query)
+        return _search(query)
     if action in ADMIN_ACTIONS and not _is_admin(request):
         return {"status": "error",
                 "error": {"code": "internal", "message": "only an admin can run this action",
                           "retryable": False}}
     await _apply_bot_config(body.config)
-    if action == "pending":
-        return _pending()
     if action == "link":
         return _link(body)
     if action == "forget":
@@ -345,7 +343,7 @@ def _filename(title: str) -> str:
 # ---------------------------------------------------------------- actions
 
 
-def _pending(query: str = "") -> dict:
+def _search(query: str) -> dict:
     items = []
     for work in store.list_works(query):
         count = len(store.list_chapters(work.id))
@@ -469,6 +467,8 @@ async def ui_post(path: str, request: Request) -> Response:
         store.set_pin(int(payload["work"]), int(payload["chapter"]),
                       None if number is None else float(number))
         return _json({"ok": True})
+    if route == "api/refresh":
+        return _json(await _refresh(int(payload["work"])))
     if route == "api/reset":
         store.clear_overrides(int(payload["work"]))
         return _json({"ok": True})
@@ -481,12 +481,39 @@ async def ui_post(path: str, request: Request) -> Response:
     raise HTTPException(status_code=404, detail="no such UI route")
 
 
+async def _refresh(work_id: int) -> dict:
+    """Ask Bindery to update the book this work supplements, now (protocol 3.7).
+
+    The same hint the bot sends when a Discord EPUB lands, minus the debounce, for when that
+    one never arrived or Bindery turned it down. Bindery still decides: it rate-limits, and
+    it only refreshes a book Hedgerow has already supplemented. Its answer goes back to the
+    person verbatim, because "why didn't my chapter show up" is exactly what they're asking.
+    """
+    work = store.get_work(work_id)
+    if work is None:
+        return {"ok": False, "message": "no such work"}
+    outcome = await asyncio.to_thread(
+        notifier.send_now, notify.target_url(work), "update requested from Hedgerow")
+    return {"ok": outcome.accepted, "message": outcome.message}
+
+
+def _last_notify(work) -> Optional[dict]:
+    outcome = notifier.last(notify.target_url(work) or "")
+    if outcome is None:
+        return None
+    return {"accepted": outcome.accepted, "message": outcome.message, "at": outcome.at}
+
+
 def _ui_state(is_admin: bool) -> dict:
     works = [{
         "id": w.id, "title": w.title, "author": w.author,
         "source_url": w.source_url, "hedgerow_url": w.hedgerow_url,
         "bindery_url": w.bindery_url, "urls": store.work_urls(w.id),
         "chapters": len(store.list_chapters(w.id)),
+        # Whether Bindery has filed this work with Hedgerow's chapters yet: until it has,
+        # it knows no book to refresh and an update request is turned down.
+        "filed": bool(w.bindery_url),
+        "lastNotify": _last_notify(w),
     } for w in store.list_works()]
     if not is_admin:
         # The bot and its channels are the admin's configuration, not the reader's business.

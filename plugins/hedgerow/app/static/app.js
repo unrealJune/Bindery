@@ -130,6 +130,7 @@
         selectedWork = works[0].id;
       }
       app.appendChild(chapterHeader(works));
+      showRefreshStatus(works);
       var listHost = el("div");
       listHost.id = "hg-chapters";
       app.appendChild(listHost);
@@ -152,10 +153,12 @@
       });
       select.addEventListener("change", function () {
         selectedWork = Number(select.value);
+        showRefreshStatus(works);
         loadChapters();
       });
       right.appendChild(select);
     }
+    right.appendChild(refreshButton(works));
     if (canEdit) {
       var reset = el("button", "hg-btn", "Clear overrides");
       reset.addEventListener("click", function () {
@@ -172,7 +175,49 @@
       ? "Drag to reorder. Set a number to pin a chapter explicitly; both override the "
         + "automatic arc.part ordering."
       : "The order every copy of this book is built in. An admin can change it."));
+    var status = el("p", "hg-muted hg-refresh-status");
+    status.id = "hg-refresh-status";
+    card.appendChild(status);
     return card;
+  }
+
+  /* Asks Bindery to rebuild the book with whatever Hedgerow holds now (protocol 3.7). The
+     bot does this by itself when an EPUB lands; this is for when that hint never arrived or
+     was turned down — and the answer is shown, because it says which of those it was. */
+  function refreshButton(works) {
+    var button = el("button", "hg-btn", "Update book in Bindery");
+    button.addEventListener("click", function () {
+      button.disabled = true;
+      request("POST", "/api/refresh", { work: selectedWork }).then(function (r) {
+        var result = json(r) || {};
+        var message = result.message || "no answer";
+        notify(result.ok ? "info" : "warn", result.ok
+          ? "Bindery queued an update; the book rebuilds with these chapters."
+          : "Bindery did not queue an update: " + message);
+        var work = works.find(function (w) { return w.id === selectedWork; });
+        if (work) work.lastNotify = { accepted: !!result.ok, message: message, at: Date.now() / 1000 };
+        showRefreshStatus(works);
+      }, function () {
+        notify("error", "Could not reach Hedgerow.");
+      }).then(function () { button.disabled = false; });
+    });
+    return button;
+  }
+
+  function showRefreshStatus(works) {
+    var status = document.getElementById("hg-refresh-status");
+    if (!status) return;
+    var work = works.find(function (w) { return w.id === selectedWork; });
+    var last = work && work.lastNotify;
+    if (work && !work.filed) {
+      status.textContent = "Bindery hasn't filed this work with Hedgerow's chapters yet, so "
+        + "there is no book to update. Download or refresh it from Bindery once.";
+    } else if (last) {
+      status.textContent = "Last update request (" + new Date(last.at * 1000).toLocaleString()
+        + "): " + (last.accepted ? "queued." : "not queued — " + last.message + ".");
+    } else {
+      status.textContent = "";
+    }
   }
 
   function loadChapters() {
