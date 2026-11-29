@@ -16,7 +16,8 @@ public sealed class BookModel(
     LibraryWriter library,
     BookSources bookSources,
     PluginRegistry registry,
-    SourceLabels sources) : PageModel
+    SourceLabels sources,
+    UpdateHealth updateHealth) : PageModel
 {
     public Domain.Book Book { get; private set; } = default!;
 
@@ -36,6 +37,12 @@ public sealed class BookModel(
 
     /// <summary>The rest of this person's shelf, for merging one identity did not suggest.</summary>
     public IReadOnlyList<(Guid Id, string Title, string AuthorLine)> Shelf { get; private set; } = [];
+
+    /// <summary>
+    /// Why scheduled checks of this book are being held back, when they are: its own failed
+    /// checks, or a pause on its whole source. Null when the book is checked on schedule.
+    /// </summary>
+    public string? ScheduleNote { get; private set; }
 
     /// <summary>Downloaders a source can be fetched through, for the "add a source" form.</summary>
     public IReadOnlyList<PluginDescriptor> Downloaders { get; private set; } = [];
@@ -58,8 +65,25 @@ public sealed class BookModel(
         Shelf = [.. (await bookSources.ShelfAsync(owner, cancellationToken)).Where(entry => entry.Id != id)];
         Downloaders = [.. registry.Usable.Where(plugin => !plugin.IsSupplementOnly).OrderBy(plugin => plugin.DisplayName, StringComparer.OrdinalIgnoreCase)];
         Supplements = await bookSources.SupplementsAsync(owner, id, cancellationToken);
+        ScheduleNote = Describe(book, await updateHealth.ForBookAsync(id, cancellationToken));
 
         return Page();
+    }
+
+    private static string? Describe(Domain.Book book, UpdatePolicy.Status? status)
+    {
+        if (status is null || (status.Failures == 0 && !status.SourcePausedUntil.HasValue()))
+        {
+            return null;
+        }
+
+        var next = status.NextTry.ToLocalTime().ToString("ddd d MMM HH:mm");
+
+        var why = status.SourcePausedUntil.HasValue()
+            ? $"Scheduled checks of {UpdatePolicy.sourceOf(book.SourcePlugin.OrDefault(""), book.SourceUrl.OrDefault("")).Host} are paused because several books from it failed in a row."
+            : $"Scheduled checks are backing off after {status.Failures} failed {(status.Failures == 1 ? "check" : "checks")} in a row.";
+
+        return $"{why} Next try {next}. Check source still runs right away.";
     }
 
     /// <summary>

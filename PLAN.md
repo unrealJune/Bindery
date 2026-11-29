@@ -323,6 +323,10 @@ ongoing fanfic it is arguably the point — and it was waiting on per-book sourc
 which phase 3 delivered. `Downloads/UpdateScheduler.cs` now sweeps books whose most recent
 job has aged past `Bindery:Updates:Interval` and queues the same update the book page's
 manual refresh does. "Last checked" is derived from the Jobs table, so it needed no schema.
+Failures are derived the same way (`Bindery.Core.UpdatePolicy`). Each failed check in a row
+doubles a book's wait, up to 7 days, and the first answer resets it. When 5 works from one
+plugin and site fail in a row for site-level reasons, scheduled checks of that site pause for
+a day, then resume one probe at a time. The manual refresh is never held back.
 
 Polling alone cannot see a source that moves out of band — a chat bot handed a file, say —
 so protocol §3.7 lets a plugin POST a contentless hint and have Bindery decide whether to

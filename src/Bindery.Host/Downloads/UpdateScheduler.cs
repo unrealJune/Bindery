@@ -1,7 +1,6 @@
+using Bindery.Core;
 using Bindery.Host.Configuration;
-using Bindery.Host.Data;
 using Bindery.Host.Plugins;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace Bindery.Host.Downloads;
@@ -20,6 +19,12 @@ namespace Bindery.Host.Downloads;
 /// has never been updated has no update job, and its AddedAt stands in. This keeps the
 /// scheduler free of any schema change, which matters because the library on disk is the
 /// source of truth and the database is meant to stay rebuildable from a rescan.
+///
+/// The same goes for failures. A book whose checks keep failing backs off exponentially, and
+/// a source (a plugin reading one site) whose books fail in a row is paused, so a site that
+/// blocks the server is not asked again every interval forever. Both are worked out from past
+/// jobs by <see cref="UpdatePolicy"/> through <see cref="UpdateHealth"/>; nothing is stored.
+/// A person's own "Check source" never goes through here and is never held back.
 /// </remarks>
 public sealed class UpdateScheduler(
     IServiceScopeFactory scopes,
@@ -68,11 +73,9 @@ public sealed class UpdateScheduler(
 
     private async Task SweepAsync(CancellationToken cancellationToken)
     {
-        var settings = options.Value.Updates;
-
         using var scope = scopes.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<BinderyDbContext>();
         var downloads = scope.ServiceProvider.GetRequiredService<DownloadService>();
+        var health = scope.ServiceProvider.GetRequiredService<UpdateHealth>();
         var registry = scope.ServiceProvider.GetRequiredService<PluginRegistry>();
 
         var usable = registry.Usable.Select(descriptor => descriptor.Name).ToHashSet(StringComparer.Ordinal);
@@ -82,9 +85,10 @@ public sealed class UpdateScheduler(
             return;
         }
 
-        var due = await DueBooksAsync(db, usable, settings, cancellationToken);
+        var sweep = await health.PlanAsync(usable, DateTimeOffset.UtcNow, cancellationToken);
+        var queued = 0;
 
-        foreach (var book in due)
+        foreach (var book in sweep.Due)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -97,50 +101,18 @@ public sealed class UpdateScheduler(
                 continue;
             }
 
+            queued++;
             logger.LogInformation("scheduled update of {Title} queued as job {Job}", book.Title, result.Job.Id);
         }
-    }
 
-    /// <summary>
-    /// Books whose most recent job is older than the configured interval, oldest first, and
-    /// which have nothing in flight.
-    /// </summary>
-    private static async Task<List<BookEntity>> DueBooksAsync(
-        BinderyDbContext db,
-        HashSet<string> usablePlugins,
-        UpdateOptions settings,
-        CancellationToken cancellationToken)
-    {
-        var cutoff = DateTimeOffset.UtcNow - settings.Interval;
-
-        // Anything unfinished counts as in flight, so a book stuck retrying is never piled
-        // on by the scheduler.
-        var active = await db.Jobs
-            .Where(job => job.Status == JobStatus.Queued || job.Status == JobStatus.Running)
-            .Select(job => job.BookId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-
-        var busy = active.Where(id => id.HasValue).Select(id => id!.Value).ToHashSet();
-
-        var candidates = await db.Books
-            .Where(book => book.SourceUrl != null && book.SourcePlugin != null)
-            .Select(book => new
-            {
-                Book = book,
-                LastAttempt = db.Jobs
-                    .Where(job => job.BookId == book.Id)
-                    .Max(job => (DateTimeOffset?)job.CreatedAt),
-            })
-            .ToListAsync(cancellationToken);
-
-        return candidates
-            .Where(row => usablePlugins.Contains(row.Book.SourcePlugin!))
-            .Where(row => !busy.Contains(row.Book.Id))
-            .Where(row => (row.LastAttempt ?? row.Book.AddedAt) <= cutoff)
-            .OrderBy(row => row.LastAttempt ?? row.Book.AddedAt)
-            .Take(Math.Max(1, settings.MaxPerSweep))
-            .Select(row => row.Book)
-            .ToList();
+        // One line for everything left alone, never one per book: a blocked site can hold
+        // back dozens of books on every sweep.
+        if (sweep.BackingOff > 0 || sweep.HeldBySource > 0)
+        {
+            logger.LogInformation(
+                "update sweep queued {Queued}; {BackingOff} books backing off after failed checks; {Held} held by a paused source; paused: {Sources}",
+                queued, sweep.BackingOff, sweep.HeldBySource,
+                sweep.PausedSources.Count == 0 ? "none" : string.Join(", ", sweep.PausedSources));
+        }
     }
 }
