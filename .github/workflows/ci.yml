@@ -423,5 +423,9 @@ jobs:
           docker run -d --name archive -p 127.0.0.1:8084:8084 --read-only \
             -e BINDERY_PLUGIN_PORT=8084 -e BINDERY_PLUGIN_TOKEN=conformance-ci bindery-plugin-annas-archive:ci
           trap 'docker rm -fv archive' EXIT
-          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://localhost:8084/healthz
+          # Docker can reset the connection before the plugin starts listening.
+          curl --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 -fsS http://localhost:8084/healthz || {
+            docker logs archive
+            exit 1
+          }
           python tests/conformance/run.py --base-url http://localhost:8084 --token conformance-ci --no-color
