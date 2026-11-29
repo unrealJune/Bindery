@@ -1,10 +1,10 @@
-"""Hedgerow's HTTP surface: the full plugin protocol plus a sandboxed UI.
+"""Hedgerow's HTTP surface: the plugin protocol as a supplement, plus a sandboxed UI.
 
-The protocol endpoints are the same six every plugin implements. What is unusual here is the
-*download*: it does not fetch one thing, it reconciles two. A Royal Road scrape and whatever
-the Discord bot has already ingested for the same work are merged, ordered, and emitted as a
-single EPUB. The bot, the store, and the merge logic each live in their own module; this file
-is the plumbing that connects them to HTTP.
+Hedgerow downloads nothing. It is a *supplement* (PLUGIN-PROTOCOL.md §3.9): Bindery fetches
+the serial through whichever plugin reads its site, uploads that plugin's EPUB here, and
+Hedgerow merges in whatever the Discord bot has ingested for the same work, returning one
+ordered book. The bot, the store, and the merge logic each live in their own module; this
+file is the plumbing that connects them to HTTP.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import hmac
 import json
 import logging
 import os
-import time
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -23,11 +22,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import epub, merge, notify, royalroad, ui
+from . import merge, notify, supplement, ui, urls
 from .discord_bot import BotManager, _split_channels
 from .jobs import JobStore
 from .manifest import ADMIN_ACTIONS, VERSION, build_manifest, is_admin_path
-from .store import SOURCE_ROYALROAD, Store
+from .store import Store
 
 logging.basicConfig(
     level=os.environ.get("BINDERY_LOG_LEVEL", "INFO").upper(),
@@ -36,9 +35,8 @@ logging.basicConfig(
 log = logging.getLogger("bindery.hedgerow")
 
 TOKEN = os.environ.get("BINDERY_PLUGIN_TOKEN") or None
-META_TIMEOUT = float(os.environ.get("BINDERY_RR_META_TIMEOUT", "120"))
-DOWNLOAD_TIMEOUT = float(os.environ.get("BINDERY_RR_DOWNLOAD_TIMEOUT", "600"))
-ACTION_TIMEOUT = float(os.environ.get("BINDERY_RR_ACTION_TIMEOUT", "28"))
+# The largest base accepted for supplementing (protocol §3.9 lets a plugin set its own cap).
+MAX_BASE_BYTES = int(os.environ.get("HEDGEROW_MAX_BASE_BYTES", str(256 * 1024 * 1024)))
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
@@ -135,10 +133,6 @@ async def require_token(request: Request) -> None:
 # ---------------------------------------------------------------- models
 
 
-class ProbeRequest(BaseModel):
-    url: str = Field(min_length=1)
-
-
 class DownloadOptions(BaseModel):
     update: bool = False
     knownSourceId: Optional[str] = None
@@ -151,6 +145,23 @@ class DownloadRequest(BaseModel):
     url: str = Field(min_length=1)
     config: Dict[str, Any] = Field(default_factory=dict)
     options: DownloadOptions = Field(default_factory=DownloadOptions)
+
+
+class SupplementBase(BaseModel):
+    filename: str = ""
+    format: str = "epub"
+    bytes: Optional[int] = None
+    sha256: Optional[str] = None
+
+
+class SupplementRequest(BaseModel):
+    jobId: str = Field(min_length=1)
+    url: str = Field(min_length=1)
+    config: Dict[str, Any] = Field(default_factory=dict)
+    options: DownloadOptions = Field(default_factory=DownloadOptions)
+    primary: str = ""
+    base: SupplementBase = Field(default_factory=SupplementBase)
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
 class ActionRequest(BaseModel):
@@ -173,23 +184,60 @@ async def manifest() -> dict:
     return build_manifest()
 
 
-@app.post("/bindery/v1/probe", dependencies=[Depends(require_token)])
-async def probe(body: ProbeRequest) -> dict:
-    url = body.url
-    if royalroad.is_royalroad(url):
-        return {"supported": True, "confidence": 1.0, "reason": "Royal Road fiction URL"}
-    if royalroad.is_hedgerow(url):
-        return {"supported": True, "confidence": 0.9, "reason": "hungryshedgerow.net mirror"}
-    normalized = royalroad.normalize(url)
-    if normalized:
-        return {"supported": True, "confidence": 0.8, "reason": f"{normalized[1]} adapter"}
-    return {"supported": False, "confidence": 0.0, "reason": "not a Royal Road or hungryshedgerow URL"}
-
-
 @app.post("/bindery/v1/download", dependencies=[Depends(require_token)])
-async def download(body: DownloadRequest, request: Request) -> StreamingResponse:
+async def download(body: DownloadRequest) -> StreamingResponse:
+    """Required by the protocol, and never routed here: Hedgerow claims no downloads.
+
+    Reached only if someone picks Hedgerow by hand as a book's downloader. Say so plainly,
+    and point at what does fetch the serial.
+    """
+    async def stream() -> AsyncIterator[bytes]:
+        yield _event({"event": "result", "status": "error", "error": {
+            "code": "unsupported_url",
+            "message": "Hedgerow does not download books; it adds Discord chapters to a book "
+                       "another plugin fetched. Download the serial through the plugin that "
+                       "reads its site (WordPress serials for hungryshedgerow.net).",
+            "retryable": False}})
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store"})
+
+
+@app.put("/bindery/v1/supplement/{job_id}/base", status_code=204, dependencies=[Depends(require_token)])
+async def supplement_base(job_id: str, request: Request) -> Response:
+    """Protocol §3.9: the primary's book, uploaded raw. Capped while reading, not by trust."""
+    try:
+        job = await jobs.open(job_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="unusable job id")
+    path = os.path.join(job.workdir, "in", "base.epub")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    total = 0
+    with open(path, "wb") as handle:
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > MAX_BASE_BYTES:
+                handle.close()
+                os.unlink(path)
+                return JSONResponse(status_code=413, content=error_body(
+                    "internal", f"base is larger than {MAX_BASE_BYTES} bytes"))
+            handle.write(chunk)
+    with open(path, "rb") as handle:
+        if handle.read(2) != b"PK":
+            os.unlink(path)
+            return JSONResponse(status_code=415, content=error_body("internal", "base is not an EPUB"))
+    return Response(status_code=204)
+
+
+@app.post("/bindery/v1/supplement", dependencies=[Depends(require_token)])
+async def supplement_book(body: SupplementRequest, request: Request) -> Response:
+    job = await jobs.get(body.jobId)
+    base = os.path.join(job.workdir, "in", "base.epub") if job else None
+    if base is None or not os.path.exists(base):
+        return JSONResponse(status_code=409, content=error_body("internal", "no base was uploaded for this job"))
+    await _apply_bot_config(body.config)
     return StreamingResponse(
-        run_download(body, request),
+        run_supplement(body, job, base, request),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -229,35 +277,60 @@ async def run_action(action: str, body: ActionRequest, request: Request) -> dict
     await _apply_bot_config(body.config)
     if action == "pending":
         return _pending()
-    if action == "rescan":
-        return await _rescan(body)
+    if action == "link":
+        return _link(body)
     if action == "forget":
         return _forget(body)
     raise HTTPException(status_code=404, detail=f"no action named {action!r}")
 
 
-# ---------------------------------------------------------------- the download
+# ---------------------------------------------------------------- the supplement
 
 
 def _event(payload: dict) -> bytes:
     return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
 
-async def run_download(body: DownloadRequest, request: Request) -> AsyncIterator[bytes]:
-    job = await jobs.open(body.jobId)
-    log.info("job %s: download %s", job.id, body.url)
-    await _apply_bot_config(body.config)
+async def run_supplement(body: SupplementRequest, job, base: str, request: Request) -> AsyncIterator[bytes]:
+    log.info("job %s: supplement %s (base from %s)", job.id, body.url, body.primary or "unknown")
     try:
-        async for chunk in _download_phases(body, job, request):
-            yield chunk
+        yield _event({"event": "progress", "percent": 10, "message": "reconciling chapters"})
+        out_path = os.path.join(job.workdir, "out", "merged.epub")
+        # The merge is synchronous SQLite and zip work; off the event loop so the bot and the
+        # UI stay responsive while a long serial is rebuilt.
+        result = await asyncio.to_thread(
+            supplement.apply, store, base, out_path, url=body.url, metadata=body.metadata)
+
+        if await request.is_disconnected():
+            raise asyncio.CancelledError()
+
+        if result is None:
+            yield _event({"event": "log", "level": "info",
+                          "message": "not a work Hedgerow tracks — bind a Discord channel to it, "
+                                     "or link its URL to a work with the 'link' action"})
+            yield _event({"event": "result", "status": "unchanged"})
+            return
+
+        yield _event({"event": "log", "level": "info",
+                      "message": f"{result.new_chapters} new chapter(s) from the base, "
+                                 f"{result.total_chapters} in the merged book"})
+        artifact = jobs.add_artifact(
+            job, "book", out_path,
+            filename=_filename(result.work.title),
+            fmt="epub",
+            content_type="application/epub+zip",
+            kind="book",
+            primary=True,
+        )
+        yield _event({"event": "progress", "percent": 100, "message": "done"})
+        yield _event({"event": "result", "status": "ok",
+                      "artifacts": [artifact.describe()],
+                      "metadata": {"title": result.work.title or body.metadata.get("title") or "Untitled",
+                                   "chapters": result.total_chapters}})
     except asyncio.CancelledError:
         log.info("job %s: cancelled by disconnect", job.id)
         await jobs.discard(job.id)
         raise
-    except royalroad.RoyalRoadError as exc:
-        log.warning("job %s: %s: %s", job.id, exc.code, exc.message)
-        yield _event({"event": "result", "status": "error",
-                      "error": {"code": exc.code, "message": exc.message, "retryable": exc.retryable}})
     except Exception as exc:  # never end the stream without a result
         log.exception("job %s: unhandled failure", job.id)
         yield _event({"event": "result", "status": "error",
@@ -265,174 +338,8 @@ async def run_download(body: DownloadRequest, request: Request) -> AsyncIterator
                                 "retryable": True}})
 
 
-async def _download_phases(body: DownloadRequest, job, request: Request) -> AsyncIterator[bytes]:
-    resolved = _resolve_work(body.url)
-    if resolved is None:
-        yield _event({"event": "result", "status": "error", "error": {
-            "code": "unsupported_url",
-            "message": "neither a Royal Road nor a hungryshedgerow.net URL",
-            "retryable": False}})
-        return
-    work, rr_url = resolved
-
-    scrape_meta: dict = {}
-    if rr_url:
-        yield _event({"event": "progress", "percent": 5, "message": "reading Royal Road metadata"})
-        scrape_meta, new_count, cover_source = await _fetch_and_ingest(
-            work, rr_url, body.config, job, DOWNLOAD_TIMEOUT, request)
-        yield _event({"event": "log", "level": "info",
-                      "message": f"Royal Road supplied {new_count} new chapter(s)"})
-    else:
-        cover_source = None
-        yield _event({"event": "log", "level": "info",
-                      "message": "no Royal Road source bound; merging Discord chapters only"})
-
-    # Reconcile the two sources into one order. Merging always runs — a Discord-only or
-    # scrape-added run both end here, and 'unchanged' is deliberately not claimed because a
-    # forwarded EPUB can add chapters even when the Royal Road side has not moved.
-    yield _event({"event": "progress", "percent": 85, "message": "reconciling chapters"})
-    work = store.get_work(work.id) or work
-    ordered = merge.order_chapters(store.list_chapters(work.id))
-    if not ordered:
-        yield _event({"event": "result", "status": "error", "error": {
-            "code": "not_found",
-            "message": "no chapters have been ingested for this work yet",
-            "retryable": False}})
-        return
-
-    merged_path = os.path.join(job.workdir, "out", "merged.epub")
-    epub.build_epub(
-        merged_path,
-        title=work.title,
-        author=work.author,
-        chapters=[epub.ParsedChapter(title=c.title, body_html=store.chapter_body(c.id)) for c in ordered],
-        source_id=work.source_id,
-    )
-
-    artifacts = [jobs.add_artifact(
-        job, "book", merged_path,
-        filename=_filename(work.title),
-        fmt="epub",
-        content_type="application/epub+zip",
-        kind="book",
-        primary=True,
-    )]
-
-    if cover_source and os.path.exists(cover_source):
-        cover = epub.extract_cover(cover_source)
-        if cover:
-            cover_name, cover_type, cover_bytes = cover
-            cover_path = os.path.join(job.workdir, "out", cover_name)
-            with open(cover_path, "wb") as handle:
-                handle.write(cover_bytes)
-            artifacts.append(jobs.add_artifact(
-                job, "cover", cover_path,
-                filename=cover_name,
-                fmt=os.path.splitext(cover_name)[1].lstrip(".").lower() or "jpg",
-                content_type=cover_type,
-                kind="cover",
-                primary=False,
-            ))
-
-    yield _event({"event": "progress", "percent": 100, "message": "done"})
-    yield _event({"event": "result", "status": "ok",
-                  "artifacts": [item.describe() for item in artifacts],
-                  "metadata": _metadata(work, ordered, scrape_meta)})
-
-
-def _resolve_work(url: str):
-    """(work, royalroad_url_or_None) for a URL, or None if we do not claim it."""
-    normalized = royalroad.normalize(url)
-    if royalroad.is_royalroad(url) or (normalized and "royalroad" in normalized[1]):
-        rr_url = normalized[0] if normalized else url
-        return store.get_or_create_work(source_url=rr_url), rr_url
-    if royalroad.is_hedgerow(url):
-        work = store.get_or_create_work(hedgerow_url=url)
-        return work, work.source_url
-    return None
-
-
-async def _fetch_and_ingest(work, rr_url: str, config: dict, job, timeout: float,
-                            request: Optional[Request]):
-    """Scrape Royal Road once and ingest its chapters, first-seen precedence intact.
-
-    Returns (metadata, newly_ingested_count, epub_path). The EPUB is kept so its cover can
-    be lifted from it afterwards.
-    """
-    ini_files = _write_ini(job.workdir, config)
-
-    meta_run = await royalroad.run(royalroad.meta_args(rr_url, ini_files), job.workdir, META_TIMEOUT)
-    raw = _parse_json(meta_run.stdout)
-    if raw is None:
-        raise await royalroad.explain(royalroad.classify(meta_run.output), rr_url)
-    metadata = royalroad.map_metadata(raw, rr_url)
-    store.update_work(work.id, title=metadata.get("title"), author=metadata.get("author", ""),
-                      source_id=metadata.get("sourceId"))
-
-    if request is not None and await request.is_disconnected():
-        raise asyncio.CancelledError()
-
-    out_relative = os.path.join("out", "royalroad.epub")
-    out_path = os.path.join(job.workdir, out_relative)
-    dl = await royalroad.run(royalroad.download_args(rr_url, ini_files, out_relative), job.workdir, timeout)
-    if not os.path.exists(out_path):
-        raise await royalroad.explain(royalroad.classify(dl.output), rr_url)
-
-    published = metadata.get("published")
-    new_count = 0
-    for chapter in epub.read_chapters(out_path):
-        arc, part = merge.parse_number(chapter.title)
-        if store.ingest_chapter(
-            work_id=work.id,
-            chapter_key=merge.chapter_key(chapter.title),
-            source=SOURCE_ROYALROAD,
-            title=chapter.title,
-            body_html=chapter.body_html,
-            arc=arc, part=part, published=published,
-        ):
-            new_count += 1
-    return metadata, new_count, out_path
-
-
-def _metadata(work, ordered, scrape_meta: dict) -> dict:
-    metadata = {
-        "title": work.title or "Untitled",
-        "authors": [work.author] if work.author else [],
-        "chapters": len(ordered),
-        "sourceId": work.source_id or (f"hedgerow:{work.id}"),
-        "sourceUrl": work.source_url or work.hedgerow_url,
-        "publisher": "Royal Road",
-        "language": "en",
-    }
-    for key in ("published", "updated"):
-        if scrape_meta.get(key):
-            metadata[key] = scrape_meta[key]
-    return {k: v for k, v in metadata.items() if v not in (None, "", [])}
-
-
-def _write_ini(workdir: str, config: Dict[str, Any]) -> List[str]:
-    generated = royalroad.build_ini(config)
-    if not generated.strip():
-        return []
-    path = os.path.join(workdir, "hedgerow.ini")
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write(generated)
-    return [path]
-
-
 def _filename(title: str) -> str:
     return f"{(title or 'serial').strip()}.epub"
-
-
-def _parse_json(text: str):
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        return json.loads(text[start:end + 1])
-    except json.JSONDecodeError:
-        return None
 
 
 # ---------------------------------------------------------------- actions
@@ -442,7 +349,7 @@ def _pending(query: str = "") -> dict:
     items = []
     for work in store.list_works(query):
         count = len(store.list_chapters(work.id))
-        url = work.source_url or work.hedgerow_url
+        url = work.bindery_url or work.hedgerow_url or work.source_url
         if count and url:
             items.append({
                 "title": work.title or f"Work {work.id}",
@@ -452,30 +359,33 @@ def _pending(query: str = "") -> dict:
     return {"status": "ok", "output": {"kind": "list", "items": items}}
 
 
-async def _rescan(body: ActionRequest) -> dict:
-    url = str(body.input.get("url") or "").strip()
-    if not royalroad.is_royalroad(url) and not (royalroad.normalize(url) or [None, ""])[1].startswith("royalroad"):
-        return {"status": "error",
-                "error": {"code": "unsupported_url", "message": "expected a Royal Road URL",
-                          "retryable": False}}
-    resolved = _resolve_work(url)
-    if resolved is None or not resolved[1]:
-        return {"status": "error",
-                "error": {"code": "unsupported_url", "message": "expected a Royal Road URL",
-                          "retryable": False}}
-    work, rr_url = resolved
-    job = await jobs.open(f"rescan-{int(time.time() * 1000)}")
-    try:
-        _, new_count, _ = await _fetch_and_ingest(work, rr_url, body.config, job, ACTION_TIMEOUT, None)
-        total = len(store.list_chapters(work.id))
-        return {"status": "ok", "output": {
-            "kind": "message", "level": "info",
-            "message": f"Rescanned '{work.title}': {new_count} new chapter(s), {total} total."}}
-    except royalroad.RoyalRoadError as exc:
-        return {"status": "error",
-                "error": {"code": exc.code, "message": exc.message, "retryable": exc.retryable}}
-    finally:
-        await jobs.discard(job.id)
+def _link(body: ActionRequest) -> dict:
+    """Tie a further URL to a tracked work, so a book fetched from it is supplemented.
+
+    The manual half of recognising a work. Hedgerow matches a handed-over book by URL alone,
+    so a serial bound in Discord by its Royal Road URL and fetched from the author's mirror
+    is two strangers until someone says they are one. A URL already naming another work is
+    refused rather than moved: that would merge two works' chapters behind someone's back.
+    """
+    work_url = str(body.input.get("work") or "").strip()
+    alias = str(body.input.get("url") or "").strip()
+    if not work_url or not alias:
+        return _action_error("not_found", "both the tracked work's URL and the URL to link are required")
+    work = store.find_work_by_urls([work_url])
+    if work is None:
+        return _action_error("not_found", "no tracked work has that URL — bind it in Discord first")
+    owner = store.find_work_by_urls([alias])
+    if owner is not None and owner.id != work.id:
+        return _action_error("internal", f"that URL already belongs to '{owner.title}'; forget one of them first")
+    added = store.add_urls(work.id, [alias])
+    title = work.title or f"Work {work.id}"
+    message = (f"Linked {urls.normalize(alias)} to '{title}'. Download it, or refresh the book, to "
+               "merge the Discord chapters in." if added else f"That URL already names '{title}'.")
+    return {"status": "ok", "output": {"kind": "message", "level": "info", "message": message}}
+
+
+def _action_error(code: str, message: str) -> dict:
+    return {"status": "error", "error": {"code": code, "message": message, "retryable": False}}
 
 
 def _forget(body: ActionRequest) -> dict:
@@ -503,14 +413,7 @@ def _forget(body: ActionRequest) -> dict:
 
 def _find_work(url: str):
     """The tracked work a URL names, without creating one."""
-    if not url:
-        return None
-    normalized = royalroad.normalize(url)
-    if royalroad.is_royalroad(url) or (normalized and "royalroad" in normalized[1]):
-        return store.find_work(source_url=normalized[0] if normalized else url)
-    if royalroad.is_hedgerow(url):
-        return store.find_work(hedgerow_url=url)
-    return None
+    return store.find_work_by_urls([url]) if url else None
 
 
 async def _apply_bot_config(config: Dict[str, Any]) -> None:
@@ -582,6 +485,7 @@ def _ui_state(is_admin: bool) -> dict:
     works = [{
         "id": w.id, "title": w.title, "author": w.author,
         "source_url": w.source_url, "hedgerow_url": w.hedgerow_url,
+        "bindery_url": w.bindery_url, "urls": store.work_urls(w.id),
         "chapters": len(store.list_chapters(w.id)),
     } for w in store.list_works()]
     if not is_admin:

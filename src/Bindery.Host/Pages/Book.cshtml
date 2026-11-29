@@ -246,6 +246,56 @@
     </details>
 </section>
 
+@*
+    Supplements (protocol §3.9). A supplement adds to the book a source fetched — advance
+    chapters from a chat, say. Automatic follows the plugin's own patterns; on and off are the
+    manual override for this one book.
+*@
+@if (Model.Supplements.Count > 0)
+{
+    <section class="ledger-section" id="supplements">
+        <div class="section-heading compact">
+            <h2>Supplements</h2>
+            <p>Added on top of every fetch. Automatic applies a supplement when it recognises one of this book's sources; turn it on to apply it anyway, or off to file the plain download.</p>
+        </div>
+
+        <div class="file-table">
+            @foreach (var supplement in Model.Supplements)
+            {
+                <div class="source-row">
+                    <span class="source-badge @(supplement.PluginUsable ? null : "source-badge-manual")" title="@(supplement.PluginUsable ? supplement.Plugin : "plugin not installed")">@supplement.PluginLabel</span>
+                    <div class="source-where">
+                        <span>@(supplement.Mode switch { "on" => "Always on", "off" => "Off", _ => "Automatic" })</span>
+                        <small>
+                            @(supplement.WillApply ? "Applies on the next fetch" : "Not applied on the next fetch")
+                            @if (supplement.Mode == "auto")
+                            {
+                                <text> · @(supplement.MatchesAutomatically ? "recognises this book" : "does not recognise this book")</text>
+                            }
+                            @if (supplement.AppliedAt is { } applied)
+                            {
+                                <text> · current files supplemented @applied.ToLocalTime().ToString("yyyy.MM.dd HH:mm")</text>
+                            }
+                        </small>
+                    </div>
+                    <div class="source-actions">
+                        <form method="post" asp-page-handler="Supplement" asp-route-id="@book.Id" class="plugin-form">
+                            <input type="hidden" name="plugin" value="@supplement.Plugin" />
+                            <label class="visually-hidden" for="supplement-@supplement.Plugin">Mode for @supplement.PluginLabel</label>
+                            <select id="supplement-@supplement.Plugin" class="control" name="mode">
+                                <option value="auto" selected="@(supplement.Mode == "auto")">Automatic</option>
+                                <option value="on" selected="@(supplement.Mode == "on")">Always on</option>
+                                <option value="off" selected="@(supplement.Mode == "off")">Off</option>
+                            </select>
+                            <button class="button button-secondary" type="submit"><span>Set</span><small>and fetch now</small></button>
+                        </form>
+                    </div>
+                </div>
+            }
+        </div>
+    </section>
+}
+
 <section class="ledger-section" id="duplicates">
     <div class="section-heading compact">
         <h2>Same work elsewhere?</h2>

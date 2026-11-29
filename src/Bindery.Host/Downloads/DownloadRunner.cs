@@ -21,6 +21,7 @@ namespace Bindery.Host.Downloads;
 public sealed class DownloadRunner(
     BinderyDbContext db,
     PluginResolver resolver,
+    PluginRegistry registry,
     PluginClient client,
     PluginSettingsStore settings,
     LibraryStore library,
@@ -115,6 +116,13 @@ public sealed class DownloadRunner(
             ?? (existing is null ? null : (await shelves.OwnersAsync(existing.Id, cancellationToken)).FirstOrDefault());
         var config = await settings.GetForPluginAsync(manifest, actingFor, cancellationToken);
 
+        // A supplement's hint (protocol §3.9) is evidence of change the primary cannot see.
+        // Asking the primary "anything new since X?" would get "no", and the supplement's new
+        // content would never be merged — so for those jobs the question is not asked.
+        var hintedBySupplement = job.RequestedBy is { } requestedBy
+                                 && requestedBy.StartsWith("plugin:", StringComparison.Ordinal)
+                                 && requestedBy["plugin:".Length..] != manifest.Name;
+
         var request = new Protocol.DownloadRequest(
             job.Id,
             job.Url,
@@ -125,7 +133,8 @@ public sealed class DownloadRunner(
                 // "Nothing new since X" is only a fair question when the book's files came
                 // from this very source. If they came from another one, the plugin must
                 // produce its own copy, or switching sources would never change the book.
-                known is not null && FilesCameFrom(existing!, known)
+                known is not null && !hintedBySupplement && !SupplementsChanged(existing!, manifest.Name, job.Url)
+                && FilesCameFrom(existing!, known)
                     ? existing!.UpdatedAt.ToValueOption()
                     : Microsoft.FSharp.Core.FSharpOption<DateTimeOffset>.None,
                 manifest.Formats));
@@ -215,7 +224,7 @@ public sealed class DownloadRunner(
                 break;
 
             case Protocol.DownloadOutcome.Succeeded success:
-                await StoreAsync(job, resolved.Descriptor, success, existing, staging, cancellationToken);
+                await StoreAsync(job, resolved.Descriptor, success, existing, staging, actingFor, request.Options, cancellationToken);
                 break;
         }
     }
@@ -226,6 +235,8 @@ public sealed class DownloadRunner(
         Protocol.DownloadOutcome.Succeeded success,
         BookEntity? existing,
         string staging,
+        string? actingFor,
+        Protocol.DownloadOptions downloadOptions,
         CancellationToken cancellationToken)
     {
         job.Message = "Fetching files";
@@ -251,6 +262,17 @@ public sealed class DownloadRunner(
                     fetched.Sha256,
                     artifact.Kind.IsCoverArtifact));
             }
+
+            var supplemented = await SupplementAsync(
+                job, descriptor, artifacts, staged, metadata, existing, actingFor, downloadOptions, staging, cancellationToken);
+
+            if (supplemented is null)
+            {
+                // Failed, and the job says why. The book keeps the files it had.
+                return;
+            }
+
+            metadata = supplemented.Metadata;
 
             IndexedBook indexed;
             Placement placement;
@@ -280,9 +302,14 @@ public sealed class DownloadRunner(
                 if (existing is not null)
                 {
                     await db.Entry(existing).Collection(book => book.Sources).LoadAsync(cancellationToken);
+                    await db.Entry(existing).Collection(book => book.Supplements).LoadAsync(cancellationToken);
                 }
 
-                var sidecar = BuildSidecar(metadata, descriptor.Name, existing, job) with { Owners = owners };
+                var sidecar = BuildSidecar(metadata, descriptor.Name, existing, job) with
+                {
+                    Owners = owners,
+                    Supplements = SupplementsAfter(existing, supplemented.Ran)
+                };
                 placement = await library.PlaceAsync(sidecar, staged, existing?.DirectoryPath, cancellationToken);
 
                 var placed = sidecar with { Files = placement.Files, CoverPath = placement.CoverPath };
@@ -384,15 +411,257 @@ public sealed class DownloadRunner(
         {
             return await db.Books
                 .Include(book => book.Sources)
+                .Include(book => book.Supplements)
                 .FirstOrDefaultAsync(book => book.Id == bookId, cancellationToken);
         }
 
         // Before the download only the URL is known; any book that has ever been fetched
         // from it, through any plugin, is this one. Source ids are checked afterwards.
-        return await sources.FindBookAsync([job.Url], plugin, sourceId: null, cancellationToken)
-               ?? await db.Books
-                   .Include(book => book.Sources)
-                   .FirstOrDefaultAsync(book => book.SourceUrl == job.Url, cancellationToken);
+        var found = await sources.FindBookAsync([job.Url], plugin, sourceId: null, cancellationToken)
+                    ?? await db.Books
+                        .Include(book => book.Sources)
+                        .FirstOrDefaultAsync(book => book.SourceUrl == job.Url, cancellationToken);
+
+        if (found is not null)
+        {
+            await db.Entry(found).Collection(book => book.Supplements).LoadAsync(cancellationToken);
+        }
+
+        return found;
+    }
+
+    // ------------------------------------------------------------ supplements (protocol 3.9)
+
+    /// <summary>What the supplement stage produced: the metadata to file, and who ran.</summary>
+    /// <param name="Ran">
+    /// Each supplement that was asked, and when it produced the files — null when it declined
+    /// or failed harmlessly. A supplement not in here did not touch these files.
+    /// </param>
+    private sealed record Supplemented(Protocol.BookMetadata Metadata, IReadOnlyDictionary<string, DateTimeOffset?> Ran);
+
+    /// <summary>
+    /// Hands the primary's book to each supplement that applies, in order, replacing the
+    /// staged files with what each returns. Null when the job failed.
+    /// </summary>
+    /// <remarks>
+    /// Which supplements apply is <c>Bindery.Core.Routing.supplements</c>. The one rule kept
+    /// here is about loss: a supplement that shaped the book's current files and cannot run
+    /// now — it failed, or its container is gone — fails the job, because filing the bare base
+    /// would silently strip whatever it had added. Anywhere else a supplement failing is a
+    /// warning and the base is filed as it is.
+    /// </remarks>
+    private async Task<Supplemented?> SupplementAsync(
+        DownloadJobEntity job,
+        PluginDescriptor primary,
+        IReadOnlyList<Protocol.Artifact> artifacts,
+        List<StagedFile> staged,
+        Protocol.BookMetadata metadata,
+        BookEntity? existing,
+        string? actingFor,
+        Protocol.DownloadOptions downloadOptions,
+        string staging,
+        CancellationToken cancellationToken)
+    {
+        var ran = new Dictionary<string, DateTimeOffset?>(StringComparer.Ordinal);
+        var rows = existing?.Supplements ?? [];
+        var usable = registry.Usable.Where(candidate => candidate.Compiled is not null).ToList();
+
+        var modes = rows.ToDictionary(row => row.Plugin, row => Routing.SupplementModeModule.ofWire(row.Mode));
+        var urls = new[] { job.Url, metadata.SourceUrl.OrNull() }.Where(url => url is not null).Select(url => url!).ToList();
+
+        // A supplement that made the current files but is not installed or not answering now.
+        foreach (var row in rows.Where(row => row.AppliedAt is not null && row.Mode != "off"))
+        {
+            if (row.Plugin != primary.Name && usable.All(candidate => candidate.Name != row.Plugin))
+            {
+                await FailAsync(job, "internal",
+                    $"{row.Plugin} supplemented this book's current files and is unavailable; "
+                    + "keeping the existing files rather than filing them without its additions "
+                    + "(turn it off on the book page to file the plain download)", retryable: true);
+                return null;
+            }
+        }
+
+        var chain = Routing.supplements(
+            usable.Select(candidate => candidate.Compiled!).ToFSharpList(),
+            primary.Name,
+            urls.ToFSharpList(),
+            modes.ToFSharpMap()).AsList();
+
+        foreach (var name in chain)
+        {
+            var supplement = usable.First(candidate => candidate.Name == name);
+            var primaryIndex = PrimaryIndex(artifacts, staged);
+            var book = staged[primaryIndex];
+            var wasApplied = rows.Any(row => row.Plugin == name && row.AppliedAt is not null);
+
+            job.Message = $"Supplementing with {supplement.DisplayName}";
+            await LogAsync(job, "info", $"supplementing with {supplement.DisplayName}");
+            await db.SaveChangesAsync(cancellationToken);
+
+            Protocol.DownloadOutcome? outcome = null;
+            var directory = Path.Combine(staging, "supplement-" + name);
+
+            try
+            {
+                await client.UploadSupplementBaseAsync(supplement.Entry, job.Id, book.TempPath, book.ContentType, cancellationToken);
+
+                var config = await settings.GetForPluginAsync(supplement.Manifest!, actingFor, cancellationToken);
+                var request = new Protocol.SupplementRequest(
+                    job.Id,
+                    job.Url,
+                    config.ToFSharpMap(),
+                    downloadOptions,
+                    primary.Name,
+                    new Protocol.SupplementBase(book.SuggestedName, book.Format, book.SizeBytes, book.Sha256),
+                    metadata);
+
+                await client.SupplementAsync(
+                    supplement.Entry,
+                    request,
+                    actingFor is null ? null : new Person(actingFor, IsAdmin: false),
+                    async (pluginEvent, token) =>
+                    {
+                        switch (pluginEvent)
+                        {
+                            case Protocol.PluginEvent.LogLine line:
+                                await LogAsync(job, line.level.Wire, $"{name}: {line.message}");
+                                break;
+                            case Protocol.PluginEvent.Result result:
+                                outcome = result.outcome;
+                                break;
+                        }
+                    },
+                    cancellationToken);
+
+                if (outcome is Protocol.DownloadOutcome.Succeeded replacement)
+                {
+                    foreach (var artifact in replacement.artifacts)
+                    {
+                        if (!artifact.Primary && !artifact.Kind.IsCoverArtifact)
+                        {
+                            continue;  // Only a replacement book and a replacement cover mean anything.
+                        }
+
+                        var fetched = await client.FetchArtifactAsync(supplement.Entry, job.Id, artifact, directory, cancellationToken);
+                        var file = new StagedFile(
+                            fetched.TempPath, artifact.Format, fetched.ContentType, artifact.Filename,
+                            fetched.SizeBytes, fetched.Sha256, artifact.Kind.IsCoverArtifact);
+
+                        if (artifact.Primary)
+                        {
+                            staged[primaryIndex] = file with { IsCover = false };
+                        }
+                        else
+                        {
+                            staged.RemoveAll(candidate => candidate.IsCover);
+                            staged.Add(file);
+                        }
+                    }
+                }
+            }
+            catch (PluginTransportException ex)
+            {
+                outcome = Protocol.DownloadOutcome.NewFailed(
+                    Protocol.ProtocolError.Of(Protocol.ErrorCode.InternalError, ex.Message));
+            }
+            finally
+            {
+                await client.CancelJobAsync(supplement.Entry, job.Id, CancellationToken.None);
+            }
+
+            switch (outcome)
+            {
+                case Protocol.DownloadOutcome.Succeeded replacement:
+                    metadata = Protocol.Supplement.overlay(metadata, replacement.metadata);
+                    ran[name] = DateTimeOffset.UtcNow;
+                    await LogAsync(job, "info", $"{supplement.DisplayName} supplemented the book");
+                    break;
+
+                case Protocol.DownloadOutcome.Failed failure when wasApplied:
+                    await FailAsync(job, failure.error.Code.Wire,
+                        $"{supplement.DisplayName}: {failure.error.Message} (keeping the existing files, which it had supplemented)",
+                        failure.error.Retryable);
+                    return null;
+
+                case Protocol.DownloadOutcome.Failed failure:
+                    ran[name] = null;
+                    await LogAsync(job, "warn",
+                        $"{supplement.DisplayName} could not supplement the book ({failure.error.Code.Wire}: {failure.error.Message}); filing it without");
+                    break;
+
+                case null:
+                    if (wasApplied)
+                    {
+                        await FailAsync(job, "internal", $"{supplement.DisplayName} finished without a result", retryable: true);
+                        return null;
+                    }
+
+                    ran[name] = null;
+                    await LogAsync(job, "warn", $"{supplement.DisplayName} finished without a result; filing the book without it");
+                    break;
+
+                default:
+                    ran[name] = null;
+                    await LogAsync(job, "info", $"{supplement.DisplayName} had nothing to add");
+                    break;
+            }
+        }
+
+        return new Supplemented(metadata, ran);
+    }
+
+    /// <summary>
+    /// Whether the supplements that would run now are not the ones that made the current
+    /// files — a mode changed, or one was installed or removed. Then "anything new?" is the
+    /// wrong question to ask the primary: its "no" would keep the change from ever landing.
+    /// </summary>
+    private bool SupplementsChanged(BookEntity book, string primary, string url)
+    {
+        var usable = registry.Usable.Where(candidate => candidate.Compiled is not null).ToList();
+        var urls = new[] { url, book.SourceUrl }.Where(candidate => candidate is not null).Select(candidate => candidate!);
+        var modes = book.Supplements.ToDictionary(row => row.Plugin, row => Routing.SupplementModeModule.ofWire(row.Mode));
+
+        var wouldRun = Routing.supplements(
+                usable.Select(candidate => candidate.Compiled!).ToFSharpList(), primary, urls.ToFSharpList(), modes.ToFSharpMap())
+            .AsList()
+            .ToHashSet(StringComparer.Ordinal);
+
+        var ran = book.Supplements.Where(row => row.AppliedAt is not null).Select(row => row.Plugin);
+        return !wouldRun.SetEquals(ran);
+    }
+
+    /// <summary>The staged file for the result's one primary artifact.</summary>
+    private static int PrimaryIndex(IReadOnlyList<Protocol.Artifact> artifacts, List<StagedFile> staged)
+    {
+        for (var index = 0; index < artifacts.Count && index < staged.Count; index++)
+        {
+            if (artifacts[index].Primary)
+            {
+                return index;
+            }
+        }
+
+        return staged.FindIndex(file => !file.IsCover);
+    }
+
+    /// <summary>
+    /// The book's supplement entries once these files are filed: modes as a person left them,
+    /// and "applied" only for the supplements that produced these files.
+    /// </summary>
+    private static IReadOnlyList<SidecarSupplement> SupplementsAfter(
+        BookEntity? existing,
+        IReadOnlyDictionary<string, DateTimeOffset?> ran)
+    {
+        var entries = (existing?.Supplements ?? [])
+            .Select(row => new SidecarSupplement(row.Plugin, row.Mode, ran.GetValueOrDefault(row.Plugin)))
+            .ToList();
+
+        entries.AddRange(ran
+            .Where(pair => entries.All(entry => entry.Plugin != pair.Key))
+            .Select(pair => new SidecarSupplement(pair.Key, "auto", pair.Value)));
+
+        return SidecarSupplement.Fold(entries);
     }
 
     /// <summary>The book's existing record of this plugin and URL, if it has one.</summary>

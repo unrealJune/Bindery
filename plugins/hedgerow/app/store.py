@@ -16,14 +16,19 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Iterable, List, Optional
+
+from . import urls as urls_module
 
 WORKDIR = os.environ.get("BINDERY_PLUGIN_WORKDIR") or "/work"
 DATA_DIR = os.path.join(WORKDIR, "data")
 DB_PATH = os.path.join(DATA_DIR, "hedgerow.db")
 
-# 'royalroad' or 'discord'. Stored verbatim on every chapter so first-seen precedence can
-# be shown in the UI and never silently rewritten.
+# Stored verbatim on every chapter so first-seen precedence can be shown in the UI and never
+# silently rewritten. 'base' is the book Bindery fetched through another plugin and handed
+# over to supplement (protocol 3.9); 'royalroad' is what the old built-in FanFicFare scrape
+# ingested, kept so those chapters still say where they came from.
+SOURCE_BASE = "base"
 SOURCE_ROYALROAD = "royalroad"
 SOURCE_DISCORD = "discord"
 
@@ -45,6 +50,13 @@ CREATE TABLE IF NOT EXISTS works (
     title         TEXT NOT NULL DEFAULT 'Untitled',
     author        TEXT NOT NULL DEFAULT '',
     created       REAL NOT NULL
+);
+
+-- Further URLs a work is known by: the ones Bindery has handed it over as, and any an admin
+-- linked by hand. Stored normalized (urls.normalize), so two spellings are one row.
+CREATE TABLE IF NOT EXISTS work_urls (
+    url     TEXT PRIMARY KEY,
+    work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS channel_bindings (
@@ -80,6 +92,8 @@ class Work:
     source_id: Optional[str]
     title: str
     author: str
+    # The URL Bindery files the book under — what a change hint has to name (protocol 3.7).
+    bindery_url: Optional[str] = None
 
 
 @dataclass
@@ -115,6 +129,9 @@ class Store:
         self._db.execute("PRAGMA foreign_keys=ON")
         with self._lock:
             self._db.executescript(SCHEMA)
+            columns = {row["name"] for row in self._db.execute("PRAGMA table_info(works)")}
+            if "bindery_url" not in columns:
+                self._db.execute("ALTER TABLE works ADD COLUMN bindery_url TEXT")
             self._db.commit()
 
     # ------------------------------------------------------------ settings
@@ -206,6 +223,79 @@ class Store:
                     "SELECT * FROM works WHERE hedgerow_url=?", (hedgerow_url,)
                 ).fetchone()
         return _work(row) if row else None
+
+    def find_work_by_urls(self, candidates: Iterable[Optional[str]]) -> Optional[Work]:
+        """The work any of these URLs names — its Royal Road key, its mirror URL, or an alias.
+
+        Compared normalized on both sides, so a stored mirror URL with a trailing slash and a
+        handed-over one without are the same work. A title is never consulted: two serials can
+        share one, and a supplement that guessed would rewrite the wrong book.
+        """
+        wanted = urls_module.all_normalized(candidates)
+        if not wanted:
+            return None
+        with self._lock:
+            for key in wanted:
+                row = self._db.execute(
+                    "SELECT works.* FROM work_urls JOIN works ON works.id = work_urls.work_id "
+                    "WHERE work_urls.url=?", (key,)).fetchone()
+                if row:
+                    return _work(row)
+            rows = self._db.execute("SELECT * FROM works ORDER BY id").fetchall()
+        for key in wanted:
+            for row in rows:
+                known = [row["source_url"], row["hedgerow_url"], row["bindery_url"]]
+                if key in urls_module.all_normalized(known):
+                    return _work(row)
+        return None
+
+    def work_for_url(self, url: str) -> Work:
+        """The work a posted or claimed URL names, created if new.
+
+        A Royal Road URL keys by its fiction id, a mirror URL by itself; anything else is an
+        alias of nothing yet, so it becomes a work of its own.
+        """
+        existing = self.find_work_by_urls([url])
+        if existing:
+            return existing
+        rr = urls_module.royalroad_key(url)
+        if rr:
+            return self.get_or_create_work(source_url=rr)
+        if urls_module.is_hedgerow(url):
+            return self.get_or_create_work(hedgerow_url=urls_module.normalize(url))
+        work = self.get_or_create_work(hedgerow_url=None)
+        self.add_urls(work.id, [url])
+        return work
+
+    def add_urls(self, work_id: int, candidates: Iterable[Optional[str]]) -> List[str]:
+        """Record further URLs for a work. Returns the ones that were new.
+
+        A URL already naming a *different* work is left with it — moving it would silently
+        merge two works' chapters, which is what `link` exists to make a person decide.
+        """
+        added = []
+        with self._lock:
+            for key in urls_module.all_normalized(candidates):
+                cur = self._db.execute(
+                    "INSERT INTO work_urls(url, work_id) VALUES(?, ?) ON CONFLICT(url) DO NOTHING",
+                    (key, work_id))
+                if cur.rowcount:
+                    added.append(key)
+            self._db.commit()
+        return added
+
+    def work_urls(self, work_id: int) -> List[str]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT url FROM work_urls WHERE work_id=? ORDER BY url", (work_id,)).fetchall()
+        return [row["url"] for row in rows]
+
+    def set_bindery_url(self, work_id: int, url: Optional[str]) -> None:
+        if not url:
+            return
+        with self._lock:
+            self._db.execute("UPDATE works SET bindery_url=? WHERE id=?", (url, work_id))
+            self._db.commit()
 
     def delete_work(self, work_id: int) -> bool:
         """Forget a work entirely: its chapters and channel bindings go with it.
@@ -410,6 +500,7 @@ def _work(row: sqlite3.Row) -> Work:
         source_id=row["source_id"],
         title=row["title"],
         author=row["author"],
+        bindery_url=row["bindery_url"] if "bindery_url" in row.keys() else None,
     )
 
 

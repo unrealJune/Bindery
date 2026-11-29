@@ -2,7 +2,7 @@
 
 It runs as an asyncio task inside the plugin's own event loop — not a second process — and
 it is entirely optional. With no token configured the manager stays dormant, `/healthz`
-still answers, and Royal Road downloads work exactly as before. That graceful-degradation
+still answers, and books are handed back exactly as they arrived. That graceful-degradation
 property is a hard requirement, so every entry point here tolerates a missing library and a
 missing token.
 
@@ -18,14 +18,13 @@ Two Discord specifics drive the shape of this file:
 from __future__ import annotations
 
 import asyncio
-import functools
 import logging
 import os
 import re
 import tempfile
 from typing import List, Optional, Set
 
-from . import epub, merge, royalroad
+from . import epub, merge, urls
 from .store import DATA_DIR, SOURCE_DISCORD, Store
 
 log = logging.getLogger("bindery.hedgerow")
@@ -33,26 +32,9 @@ log = logging.getLogger("bindery.hedgerow")
 SETTING_TOKEN = "discord_token"
 SETTING_CHANNELS = "discord_channels"
 
-_RR_URL = re.compile(r"https?://(?:www\.)?royalroad\.com/fiction/\d+[^\s>]*", re.I)
-
-
-@functools.lru_cache(maxsize=256)
-def _work_url(url: str) -> str:
-    """Key a work the way the download path keys it.
-
-    `main._resolve_work` always runs a Royal Road URL through `royalroad.normalize` before
-    `get_or_create_work`, and that lookup matches on exact string equality. A URL as pasted
-    into Discord — bare `http://`, no `www.`, a trailing slug or none — is a different
-    string from the normalized one, so keying works off the raw text would bind the channel
-    to a work that no download or rescan can ever reach: Discord chapters would collect on
-    one work and Royal Road chapters on its twin, and the merge this plugin exists to do
-    would never happen. Normalizing on both sides is what keeps them the same work.
-
-    Cached because `normalize` loads FanFicFare's adapter table, which is far too heavy to
-    repeat for every message in a chatty channel.
-    """
-    normalized = royalroad.normalize(url)
-    return normalized[0] if normalized else url
+# A URL posted in a watched channel binds it to that work: a Royal Road fiction, or a page on
+# the author's mirror. Matched in free text, so a URL inside a sentence still counts.
+_WORK_URL = urls.IN_TEXT_RE
 
 
 class BotManager:
@@ -128,7 +110,7 @@ class BotManager:
         import discord
 
         intents = discord.Intents.default()
-        intents.message_content = True  # privileged: required to read posted Royal Road URLs
+        intents.message_content = True  # privileged: required to read the work URLs people post
         client = discord.Client(intents=intents)
         self._client = client
 
@@ -158,10 +140,12 @@ class BotManager:
         if self._channels and channel_id not in self._channels:
             return
 
-        # A posted Royal Road fiction URL (re)binds this channel's current work.
-        match = _RR_URL.search(message.content or "")
+        # A posted work URL (Royal Road or the mirror) (re)binds this channel's current work.
+        match = _WORK_URL.search(message.content or "")
         if match:
-            work = self._store.get_or_create_work(source_url=_work_url(match.group(0)))
+            # Keyed exactly as a handed-over book is matched (urls.normalize), so a bare
+            # http:// link and the canonical form are one work, not two.
+            work = self._store.work_for_url(match.group(0))
             self._store.bind_channel(channel_id, work.id)
             log.info("channel %s bound to work %s", channel_id, work.id)
 
@@ -223,7 +207,9 @@ class BotManager:
             # The host cannot have known this arrived, so tell it (protocol 3.7). Debounced
             # and best-effort: if it never lands, the update schedule still gets there.
             work = self._store.get_work(work_id)
-            url = (work.source_url or work.hedgerow_url) if work else None
+            # Named the way Bindery files the book (protocol 3.7), once a supplement has told
+            # us; until then the work's own URL, which Bindery may not know yet.
+            url = (work.bindery_url or work.source_url or work.hedgerow_url) if work else None
             if url and self._notifier is not None:
                 self._notifier.schedule(url, reason=f"{added} new chapter(s) from Discord")
 
@@ -240,12 +226,12 @@ class BotManager:
             with _suppress():
                 os.unlink(path)
 
-        if not claimed or not royalroad.claims(claimed):
+        if not claimed or not urls.claims(claimed):
             return None
 
-        # Keyed exactly as the download path keys it, for the same reason the posted-URL
-        # path is: a work the scrape cannot reach is a work that never merges.
-        work = self._store.get_or_create_work(source_url=_work_url(claimed))
+        # Keyed exactly as a handed-over book is matched, for the same reason the posted-URL
+        # path is: a work no supplement request can reach is a work that never merges.
+        work = self._store.work_for_url(claimed)
         self._store.bind_channel(channel_id, work.id)
         log.info("channel %s auto-bound to work %s from an EPUB naming %s",
                  channel_id, work.id, claimed)

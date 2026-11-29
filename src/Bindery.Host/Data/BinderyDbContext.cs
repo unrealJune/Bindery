@@ -16,6 +16,8 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
 
     public DbSet<BookSourceEntity> BookSources => Set<BookSourceEntity>();
 
+    public DbSet<BookSupplementEntity> BookSupplements => Set<BookSupplementEntity>();
+
     public DbSet<BookAuthorEntity> BookAuthors => Set<BookAuthorEntity>();
 
     public DbSet<BookTagEntity> BookTags => Set<BookTagEntity>();
@@ -117,6 +119,17 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
             file.HasOne(f => f.Book)
                 .WithMany(b => b.Files)
                 .HasForeignKey(f => f.BookId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        model.Entity<BookSupplementEntity>(supplement =>
+        {
+            supplement.HasIndex(s => new { s.BookId, s.Plugin }).IsUnique();
+            supplement.HasIndex(s => s.Plugin);
+
+            supplement.HasOne(s => s.Book)
+                .WithMany(b => b.Supplements)
+                .HasForeignKey(s => s.BookId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

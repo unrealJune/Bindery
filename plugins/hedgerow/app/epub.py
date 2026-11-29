@@ -65,10 +65,19 @@ def read_chapters(epub_path: str) -> List[ParsedChapter]:
 
 
 def build_epub(out_path: str, *, title: str, author: str, chapters: List[ParsedChapter],
-               source_id: Optional[str] = None) -> None:
-    """Write a minimal but valid EPUB 3 with one XHTML document per chapter."""
+               source_id: Optional[str] = None, cover=None) -> None:
+    """Write a minimal but valid EPUB 3 with one XHTML document per chapter.
+
+    `cover` is `(filename, content_type, bytes)` as `extract_cover` returns it — the base's
+    cover, carried over so rebuilding the book does not lose it.
+    """
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     manifest_items, spine_items, nav_items = [], [], []
+    if cover:
+        cover_name, cover_type, _ = cover
+        manifest_items.append(
+            f'<item id="cover-image" href="{_esc(cover_name)}" media-type="{_esc(cover_type)}" '
+            'properties="cover-image"/>')
     docs = []
     for index, chapter in enumerate(chapters, start=1):
         item_id = f"ch{index}"
@@ -80,7 +89,8 @@ def build_epub(out_path: str, *, title: str, author: str, chapters: List[ParsedC
         spine_items.append(f'<itemref idref="{item_id}"/>')
         nav_items.append(f'<li><a href="{filename}">{_esc(chapter.title)}</a></li>')
 
-    opf = _opf(title, author, manifest_items, spine_items, source_id)
+    opf = _opf(title, author, manifest_items, spine_items, source_id,
+               cover_id="cover-image" if cover else None)
     nav = _nav(title, nav_items)
 
     # Store the mimetype first and uncompressed — the one EPUB packaging rule that matters.
@@ -93,6 +103,8 @@ def build_epub(out_path: str, *, title: str, author: str, chapters: List[ParsedC
         book.writestr("OEBPS/nav.xhtml", nav)
         for filename, document in docs:
             book.writestr(f"OEBPS/{filename}", document)
+        if cover:
+            book.writestr(f"OEBPS/{cover[0]}", cover[2])
 
 
 def read_source_url(epub_path: str) -> Optional[str]:
@@ -188,7 +200,8 @@ def _chapter_document(chapter: ParsedChapter) -> str:
     )
 
 
-def _opf(title: str, author: str, manifest_items, spine_items, source_id: Optional[str]) -> str:
+def _opf(title: str, author: str, manifest_items, spine_items, source_id: Optional[str],
+         cover_id: Optional[str] = None) -> str:
     identifier = _esc(source_id or f"hedgerow:{abs(hash(title))}")
     manifest = "\n    ".join(
         ['<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>']
@@ -203,7 +216,8 @@ def _opf(title: str, author: str, manifest_items, spine_items, source_id: Option
         f"    <dc:title>{_esc(title)}</dc:title>\n"
         f"    <dc:creator>{_esc(author)}</dc:creator>\n"
         "    <dc:language>en</dc:language>\n"
-        "  </metadata>\n"
+        + (f'    <meta name="cover" content="{cover_id}"/>\n' if cover_id else "")
+        + "  </metadata>\n"
         f"  <manifest>\n    {manifest}\n  </manifest>\n"
         f"  <spine>\n    {spine}\n  </spine>\n"
         "</package>\n"

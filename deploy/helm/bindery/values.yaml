@@ -189,9 +189,11 @@ plugins:
         memory: 512Mi
     configSecret: ""
 
-  # Reconciles a serial from Royal Road and forwarded Discord EPUBs. Off by default: it is
-  # for one specific serial, and its Discord bot needs a token and the MESSAGE_CONTENT
-  # privileged intent before it does anything beyond Royal Road.
+  # Adds forwarded Discord advance-copy EPUBs to one specific serial. It downloads nothing:
+  # it is a supplement (protocol §3.9), so the serial is fetched by whichever plugin reads
+  # its site — wpserial for hungryshedgerow.net — and Hedgerow merges the Discord chapters
+  # into what that plugin returns. Off by default; its Discord bot needs a token and the
+  # MESSAGE_CONTENT privileged intent before it has anything to add.
   #
   # Note the persistence block. Unlike fanficfare, whose /work is scratch for in-flight
   # artifacts, this plugin keeps ingested chapters and their source attribution in SQLite
@@ -204,7 +206,8 @@ plugins:
     port: 8080
     resources:
       limits:
-        memory: 512Mi
+        # No downloader in the image any more: the bot, the merge, and the HTTP server.
+        memory: 256Mi
     configSecret: ""
     persistence:
       enabled: true

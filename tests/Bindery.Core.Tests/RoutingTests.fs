@@ -18,6 +18,7 @@ let private manifest name priority probe patterns =
       Config = []
       Actions = []
       Circulation = None
+      Supplement = None
       Ui =
         { Mode = Declarative
           Entry = "/"
@@ -115,3 +116,87 @@ let ``ranking is stable when priority and confidence tie`` () =
 let ``an empty URL matches nothing`` () =
     Assert.Empty(candidates [ ao3; generic; prober ] "")
     Assert.Empty(candidates [ ao3; generic; prober ] "   ")
+
+// ---------------------------------------------------------------- supplements (protocol 3.9)
+
+let private supplement name priority patterns =
+    compile
+        { manifest name priority false [] with
+            Capabilities = { Capabilities.Default with Supplement = true }
+            Supplement = Some { Matches = patterns } }
+
+let private merger = supplement "merger" 0 [ @"^https?://(www\.)?serial\.invalid([/?#]|$)" ]
+let private manualOnly = supplement "manual" 0 []
+let private wpserial = compile (manifest "wpserial" 50 true [ @"^https?://(www\.)?serial\.invalid([/?#]|$)" ])
+
+let private noModes : Map<string, SupplementMode> = Map.empty
+
+[<Fact>]
+let ``a supplement applies by pattern when nobody has said otherwise`` () =
+    let chosen = supplements [ wpserial; merger; manualOnly ] "wpserial" [ "https://serial.invalid/toc/" ] noModes
+
+    Assert.Equal<string list>([ "merger" ], chosen)
+
+[<Fact>]
+let ``a supplement matches the primary's sourceUrl as well as the pasted URL`` () =
+    let urls = [ "https://elsewhere.invalid/chapter-9"; "https://serial.invalid/toc/" ]
+
+    Assert.Equal<string list>([ "merger" ], supplements [ merger ] "wpserial" urls noModes)
+
+[<Fact>]
+let ``off wins over a matching pattern`` () =
+    let modes = Map.ofList [ "merger", Off ]
+
+    Assert.Empty(supplements [ merger ] "wpserial" [ "https://serial.invalid/toc/" ] modes)
+
+[<Fact>]
+let ``on is the manual fallback for a URL the patterns cannot know`` () =
+    let modes = Map.ofList [ "merger", AlwaysOn; "manual", AlwaysOn ]
+    let chosen = supplements [ merger; manualOnly ] "wpserial" [ "https://mirror.invalid/x" ] modes
+
+    Assert.Equal<string list>([ "manual"; "merger" ], chosen)
+
+[<Fact>]
+let ``a supplement with no patterns is never applied automatically`` () =
+    Assert.Empty(supplements [ manualOnly ] "wpserial" [ "https://serial.invalid/toc/" ] noModes)
+
+[<Fact>]
+let ``an ordinary downloader is never a supplement, even when its patterns match`` () =
+    let modes = Map.ofList [ "wpserial", AlwaysOn ]
+
+    Assert.Empty(supplements [ wpserial ] "fanficfare" [ "https://serial.invalid/toc/" ] modes)
+
+[<Fact>]
+let ``the primary never supplements its own output`` () =
+    let modes = Map.ofList [ "merger", AlwaysOn ]
+
+    Assert.Empty(supplements [ merger ] "merger" [ "https://serial.invalid/toc/" ] modes)
+
+[<Fact>]
+let ``supplements run in priority order, then by name`` () =
+    let high = supplement "zeta" 10 [ @"^https?://serial\.invalid" ]
+    let low = supplement "alpha" 0 [ @"^https?://serial\.invalid" ]
+    let tie = supplement "beta" 0 [ @"^https?://serial\.invalid" ]
+
+    Assert.Equal<string list>(
+        [ "zeta"; "alpha"; "beta" ],
+        supplements [ tie; low; high ] "wpserial" [ "https://serial.invalid/1" ] noModes)
+
+[<Fact>]
+let ``supplement patterns are not download patterns`` () =
+    // Hedgerow's whole point: claiming a URL to supplement it must not route its downloads.
+    Assert.Empty(candidates [ merger ] "https://serial.invalid/toc/")
+
+[<Fact>]
+let ``an unknown stored mode reads as auto`` () =
+    Assert.Equal(Auto, SupplementMode.ofWire "sometimes")
+    Assert.Equal(Auto, SupplementMode.ofWire null)
+    Assert.Equal(AlwaysOn, SupplementMode.ofWire " ON ")
+    Assert.Equal(Off, SupplementMode.ofWire "off")
+
+[<Fact>]
+let ``a bad supplement pattern is dropped and reported, not fatal`` () =
+    let compiled = supplement "broken" 0 [ "(unclosed"; @"^https?://serial\.invalid" ]
+
+    Assert.Single(compiled.SupplementPatterns) |> ignore
+    Assert.Contains(compiled.RejectedPatterns, fun (pattern, _) -> pattern = "(unclosed")

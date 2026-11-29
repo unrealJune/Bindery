@@ -381,3 +381,96 @@ let ``secrets are only ever sent, never echoed into a manifest default`` () =
     // default, so no code path can render it back into a form.
     let manifest = Manifest.parse manifestJson |> ok
     Assert.DoesNotContain("leaked?", sprintf "%A" manifest.Config)
+
+// ---------------------------------------------------------------- supplements (protocol 3.9)
+
+[<Fact>]
+let ``a supplement manifest parses its patterns`` () =
+    let manifest =
+        Manifest.parse
+            """{"protocolVersion":1,"name":"hedgerow","version":"1","capabilities":{"supplement":true},
+                "supplement":{"matches":["^https?://serial\\.invalid"]}}"""
+        |> ok
+
+    Assert.True manifest.Capabilities.Supplement
+    Assert.Equal<string list>([ "^https?://serial\\.invalid" ], manifest.Supplement.Value.Matches)
+
+[<Fact>]
+let ``the supplement capability without a block means patterns are empty, not absent`` () =
+    let manifest =
+        Manifest.parse """{"protocolVersion":1,"name":"p","version":"1","capabilities":{"supplement":true}}"""
+        |> ok
+
+    Assert.Equal<string list>([], manifest.Supplement.Value.Matches)
+
+[<Fact>]
+let ``a supplement block without the capability is ignored`` () =
+    let manifest =
+        Manifest.parse """{"protocolVersion":1,"name":"p","version":"1","supplement":{"matches":["^x"]}}"""
+        |> ok
+
+    Assert.False manifest.Capabilities.Supplement
+    Assert.True manifest.Supplement.IsNone
+
+let private primaryMetadata =
+    { BookMetadata.Empty with
+        Title = "Maidens of the Fall"
+        Authors = [ "Hedge" ]
+        Summary = Some "From the site."
+        SourceId = Some "wpserial:hungryshedgerow.net"
+        SourceUrl = Some "https://hungryshedgerow.net/toc/"
+        Chapters = Some 40 }
+
+[<Fact>]
+let ``a supplement's metadata is laid over the primary's member by member`` () =
+    let theirs =
+        { BookMetadata.Empty with
+            Title = "Maidens of the Fall"
+            Chapters = Some 43
+            Tags = [ "Advance copies" ] }
+
+    let merged = Supplement.overlay primaryMetadata theirs
+
+    Assert.Equal(Some 43, merged.Chapters)
+    Assert.Equal<string list>([ "Advance copies" ], merged.Tags)
+    Assert.Equal<string list>([ "Hedge" ], merged.Authors)
+    Assert.Equal(Some "From the site.", merged.Summary)
+
+[<Fact>]
+let ``a supplement can never change what a book is`` () =
+    let theirs =
+        { BookMetadata.Empty with
+            Title = ""
+            SourceId = Some "hedgerow:1"
+            SourceUrl = Some "https://www.royalroad.com/fiction/1" }
+
+    let merged = Supplement.overlay primaryMetadata theirs
+
+    Assert.Equal(primaryMetadata.SourceId, merged.SourceId)
+    Assert.Equal(primaryMetadata.SourceUrl, merged.SourceUrl)
+    Assert.Equal("Maidens of the Fall", merged.Title)
+
+[<Fact>]
+let ``a supplement request carries the base and the primary's metadata`` () =
+    let request =
+        { JobId = Guid.Parse "9f1b2c3d-0000-4444-8888-aaaabbbbcccc"
+          Url = "https://hungryshedgerow.net/toc/"
+          Config = Map.ofList [ "discord_channels", "1" ]
+          Options = { DownloadOptions.Default with Update = true }
+          Primary = "wpserial"
+          Base =
+            { Filename = "Maidens.epub"
+              Format = "epub"
+              Bytes = 1234L
+              Sha256 = "ab" }
+          Metadata = primaryMetadata }
+
+    use doc = Text.Json.JsonDocument.Parse(Request.supplement request)
+    let root = doc.RootElement
+
+    Assert.Equal("wpserial", root.GetProperty("primary").GetString())
+    Assert.Equal(1234L, root.GetProperty("base").GetProperty("bytes").GetInt64())
+    Assert.Equal("https://hungryshedgerow.net/toc/", root.GetProperty("metadata").GetProperty("sourceUrl").GetString())
+    Assert.Equal(40, root.GetProperty("metadata").GetProperty("chapters").GetInt32())
+    Assert.True(root.GetProperty("options").GetProperty("update").GetBoolean())
+    Assert.Equal("1", root.GetProperty("config").GetProperty("discord_channels").GetString())

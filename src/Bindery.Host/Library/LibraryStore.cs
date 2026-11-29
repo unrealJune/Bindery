@@ -358,6 +358,13 @@ public sealed record SidecarMetadata
     public IReadOnlyList<SidecarSource> Sources { get; init; } = [];
 
     /// <summary>
+    /// Supplement plugins (protocol §3.9) that a person set a mode for, or that produced the
+    /// current files. Absent from sidecars written before supplements existed, which is the
+    /// same as every supplement being <c>auto</c> and none having run.
+    /// </summary>
+    public IReadOnlyList<SidecarSupplement> Supplements { get; init; } = [];
+
+    /// <summary>
     /// <see cref="Sources"/> with the followed source guaranteed present and duplicates
     /// folded — what the index should hold, whatever age of sidecar this is.
     /// </summary>
@@ -404,6 +411,26 @@ public sealed record SidecarSource(
                 };
             })
             .OrderBy(source => source.AddedAt)];
+}
+
+/// <summary>One entry in a sidecar's <c>supplements</c>. A stored format, like the sidecar.</summary>
+public sealed record SidecarSupplement(string Plugin, string Mode, DateTimeOffset? AppliedAt)
+{
+    /// <summary>
+    /// One entry per plugin, dropping those that say nothing — <c>auto</c> and never applied
+    /// is what no entry already means — so a sidecar does not fill with every plugin ever
+    /// installed.
+    /// </summary>
+    public static IReadOnlyList<SidecarSupplement> Fold(IEnumerable<SidecarSupplement> supplements) =>
+        [.. supplements
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Plugin))
+            .GroupBy(entry => entry.Plugin, StringComparer.Ordinal)
+            .Select(group => group.Last() with
+            {
+                Mode = Core.Routing.SupplementModeModule.ofWire(group.Last().Mode).Wire
+            })
+            .Where(entry => entry.Mode != "auto" || entry.AppliedAt is not null)
+            .OrderBy(entry => entry.Plugin, StringComparer.Ordinal)];
 }
 
 /// <summary>One entry of <see cref="SidecarMetadata.Owners"/>. A stored format, like its parent.</summary>

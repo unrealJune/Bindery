@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_protocol  # noqa: F401,E402  (import registers checks)
 import checks_ui  # noqa: F401,E402
 import checks_circulation  # noqa: F401,E402
+import checks_supplement  # noqa: F401,E402
 from harness import REGISTRY, Client, Ctx, run_all  # noqa: E402
 
 STUB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub", "stub_plugin.py")
@@ -89,6 +90,10 @@ def main(argv=None) -> int:
                         help="catalog id to place, find, and cancel a hold on — a real side effect")
     parser.add_argument("--try-bad-login", action="store_true",
                         help="present a wrong PIN once to check auth_required — can count toward a lockout")
+    parser.add_argument("--supplement-url",
+                        help="a URL the plugin supplements, to exercise one supplement end to end (protocol 3.9)")
+    parser.add_argument("--supplement-base", metavar="PATH",
+                        help="an EPUB to upload as the base for --supplement-url (default: a fabricated one)")
     parser.add_argument("--only", help="run only checks whose name contains this, or a whole group")
     parser.add_argument("--list", action="store_true", help="list checks and exit")
     parser.add_argument("--no-color", action="store_true")
@@ -116,6 +121,7 @@ def main(argv=None) -> int:
         args.action_input = args.action_input or {"echo": {"text": "hello"}}
         args.account = args.account or {"library": "stubville", "card": "29000012344821", "pin": "0000"}
         args.hold_item = args.hold_item or "stub-1"
+        args.supplement_url = args.supplement_url or "https://stub.invalid/works/1"
         args.try_bad_login = True
         env = dict(os.environ, BINDERY_PLUGIN_TOKEN=args.token, BINDERY_PLUGIN_PORT=str(port),
                    BINDERY_STUB_UI_MODE=args.stub_ui_mode)

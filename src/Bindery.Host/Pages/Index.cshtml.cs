@@ -126,7 +126,7 @@ public sealed class IndexModel(
         ActiveJobs = await downloads.ActiveAsync(Security.Person.Of(User), cancellationToken);
         Plugins =
         [
-            .. plugins.Usable.Select(plugin => new PluginChoice(plugin.Name, plugin.DisplayName))
+            .. plugins.Usable.Where(plugin => !plugin.IsSupplementOnly).Select(plugin => new PluginChoice(plugin.Name, plugin.DisplayName))
         ];
     }
 }

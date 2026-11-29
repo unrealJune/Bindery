@@ -131,6 +131,8 @@ exception is §3.7, which Bindery serves and the plugin calls.
 | `POST` | `/bindery/v1/circulation/snapshot` | no — §3.8 |
 | `POST` | `/bindery/v1/circulation/holds` | no — §3.8 |
 | `POST` | `/bindery/v1/circulation/holds/{holdId}/{operation}` | no — §3.8 |
+| `PUT` | `/bindery/v1/supplement/{jobId}/base` | no — see `capabilities.supplement` (§3.9) |
+| `POST` | `/bindery/v1/supplement` | no — §3.9 |
 
 ### 3.1 `GET /healthz`
 
@@ -165,11 +167,13 @@ for the lifetime of the process; Bindery caches it and refreshes on a configurab
     "cover": true,
     "cancel": true,
     "notify": false,
-    "circulation": false
+    "circulation": false,
+    "supplement": false
   },
   "config": [ /* section 4 */ ],
   "actions": [ /* section 5 */ ],
   "circulation": { /* section 3.8, only with capabilities.circulation */ },
+  "supplement": { /* section 3.9, only with capabilities.supplement */ },
   "ui": { "mode": "declarative" }
 }
 ```
@@ -189,6 +193,7 @@ for the lifetime of the process; Bindery caches it and refreshes on a configurab
 | `config` | array | no | Field schema, §4. |
 | `actions` | array | no | Declarative actions, §5. |
 | `circulation` | object | with `capabilities.circulation` | Account schema for library circulation, §3.8. |
+| `supplement` | object | with `capabilities.supplement` | Which books the plugin adds to, §3.9. |
 | `ui` | object | no | Defaults to `{"mode":"declarative"}`. §6. |
 
 **Regex safety.** `matches` entries are compiled by the host with a timeout and a length
@@ -435,8 +440,8 @@ the next scheduled pass, just later.
 **Host obligations.** Bindery **MUST** issue a distinct token per plugin, compare it in
 constant time, and resolve the caller's identity from the *token* — never from the `plugin`
 field, which is a claim to be checked against it, not trusted. It **MUST** only act on books
-whose `sourcePlugin` is that plugin, so a compromised plugin cannot drive refreshes of books
-it does not own. It **MUST** rate-limit per plugin and debounce per book.
+whose `sourcePlugin` is that plugin — or, for a supplement, books it supplemented (§3.9) — so
+a compromised plugin cannot drive refreshes of books it has nothing to do with. It **MUST** rate-limit per plugin and debounce per book.
 
 **Plugin obligations.** A plugin **SHOULD** debounce — one notification after a burst of
 arrivals, not one per file — and **MUST** treat any failure as routine: no retry storm, no
@@ -657,6 +662,114 @@ circulation:
 `auth_required` means the account's credentials were refused, and is how the host learns to
 ask the person to re-enter them. Every circulation call is synchronous and **MUST** finish
 within the action timeout (§9).
+
+
+### 3.9 Supplements — adding to a book another plugin fetched
+
+Optional. Declared by `capabilities.supplement`.
+
+Some plugins do not fetch a work; they *add to* one. A bot that collects advance-copy
+chapters from a chat, an errata service, a translator's notes — each has something to merge
+into a book, and nothing to say about where the book itself comes from. Before this section
+such a plugin had to be a downloader too, carrying its own scraper for the base work and
+breaking whenever that scraper did. A supplement is handed the base instead.
+
+The host runs the stages. The **primary** plugin — the one routing chose (§3.2 `matches`,
+§3.3), or the one a person picked — downloads the book exactly as in §3.4. Then each
+supplement that applies receives the primary's book file and either returns a replacement or
+declines. Plugins never talk to each other: the base travels host → supplement over HTTP,
+like every other byte in this protocol.
+
+**Declaring it.**
+
+```jsonc
+"capabilities": { "supplement": true },
+"supplement": {
+  "matches": [
+    "^https?://(www\\.)?royalroad\\.com/fiction/\\d+",
+    "^https?://(www\\.)?hungryshedgerow\\.net([/?#]|$)"
+  ]
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `supplement.matches` | string[] | no | Regexes, compiled and capped exactly like `matches` (§3.2), tested against the job's URL and the primary's `metadata.sourceUrl`. Empty means the plugin is applied only where a person turns it on. |
+
+A supplement-only plugin **SHOULD** declare empty top-level `matches` and no `probe`, so it is
+never routed a download. It still serves the required endpoints; its `download` **SHOULD**
+answer `unsupported_url`. When several supplements apply they run one after another, in
+manifest `priority` order (higher first, then name), each receiving the previous one's output.
+
+**Which books.** For each book the host keeps a per-plugin mode:
+
+| Mode | Meaning |
+|---|---|
+| `auto` | Default. Applied when `supplement.matches` matches. |
+| `on` | Always applied to this book, whether or not a pattern matches — the manual fallback for a URL the patterns cannot know. |
+| `off` | Never applied to this book. |
+
+Modes belong to the book, are set by a person, and live with the library (not the plugin).
+A brand-new book is always `auto`.
+
+Supplements run only when the primary produced a file — after an `unchanged` there is nothing
+to hand them. So the host **MUST NOT** send `knownUpdated` (§3.4) when the supplements that
+would apply now differ from the ones that produced the book's current files: a mode just
+changed, or a supplement was installed or removed. Otherwise the change could never reach
+the files.
+
+#### `PUT /bindery/v1/supplement/{jobId}/base`
+
+The base, as raw bytes: the body is the primary's `primary` artifact, `Content-Type` its
+content type. `jobId` is the host's job id, shared with the primary (plugins are separate
+processes, so ids cannot collide). Answer `204`. A plugin **MUST** cap the body it accepts
+and answer `413` beyond its cap; **MAY** answer `415` for a format it cannot read. The base
+is job scratch: released by `DELETE /bindery/v1/jobs/{jobId}` (§3.6) or the plugin's own
+retention, like artifacts.
+
+#### `POST /bindery/v1/supplement`
+
+Sent after the base is uploaded. A request for a job whose base was never uploaded is the
+host's bug: answer `409` before streaming, or stream an `error` result.
+
+```jsonc
+{
+  "jobId": "9f1b2c3d-0000-4444-8888-aaaabbbbcccc",
+  "url": "https://hungryshedgerow.net/table-of-contents/",
+  "config": { /* the supplement's own config, as in §3.4 */ },
+  "options": { "update": true, "knownSourceId": null, "knownUpdated": null, "formats": ["epub"] },
+  "primary": "wpserial",
+  "base": { "filename": "Maidens of the Fall.epub", "format": "epub", "bytes": 912345, "sha256": "…" },
+  "metadata": { /* the primary's result metadata, §3.4 */ }
+}
+```
+
+| Field | Notes |
+|---|---|
+| `url` | As in §3.4: the URL the job was for. |
+| `primary` | The primary plugin's `name`. Informational — a supplement **MUST NOT** behave differently per primary. |
+| `base` | Describes the uploaded file. `sha256` is the host's own hash of it. |
+| `metadata` | What the primary said the work is. `sourceUrl` and `sourceId` are how a supplement recognises a work it holds. |
+
+The response is the same `200 application/x-ndjson` stream as §3.4 — `progress`, `log`, one
+`result` — with the same rules on flushing, line size, and cancellation by disconnect. The
+result's meaning changes:
+
+| `status` | Meaning |
+|---|---|
+| `ok` | The supplement produced a replacement. Its `primary` artifact **replaces** the base; a `cover` artifact, if present, replaces the primary's cover. `metadata` is laid over the primary's member by member — present members win — **except** `sourceId` and `sourceUrl`, which the host always takes from the primary. A supplement cannot change what a book *is*. |
+| `unchanged` | Nothing to add to this work — the supplement does not know it, or has nothing new. The base is filed as it is. This is the normal answer for a book the plugin does not track. |
+| `error` | Failed. If the supplement was applied to this book's current files, the host **MUST** fail the job and keep the book's existing files — filing the bare base would silently strip what the supplement added. Otherwise the host files the base and logs a warning. |
+
+Artifacts are fetched and released exactly as in §3.5 and §3.6.
+
+**Change hints.** A supplement may declare `capabilities.notify` (§3.7). For a supplement,
+`sourceUrl` names the book by any of its sources' URLs rather than only the followed one, and
+the host **MAY** act on a book whose last filing that plugin supplemented, as well as on books
+it is the source plugin of. The update queued is an ordinary one, from the book's followed
+source — but because the hint is evidence of change the primary cannot see, the host **MUST
+NOT** send `knownUpdated` to the primary for it. Otherwise the primary could answer
+`unchanged`, and the supplement's new content would never be merged.
 
 ---
 
@@ -890,6 +1003,7 @@ that the UI does not know about is a design smell.
 | Manifest/health timeout | 10 s | host |
 | Download idle timeout | 300 s between events | host |
 | Artifact retention | at least 15 min after result | plugin |
+| Supplement base upload | the artifact size limit, or the plugin's own cap (`413`) | both |
 
 A host **MUST** enforce its limits by aborting, not by trusting the plugin's declared sizes.
 
@@ -906,7 +1020,8 @@ python tests/conformance/run.py --base-url http://localhost:8080 --token dev
 
 It checks: auth enforcement, manifest schema and constraints, probe behaviour, the NDJSON
 stream's shape and ordering, artifact retrieval and content types, cancellation idempotency,
-action schemas, circulation (§3.8: manifest, request validation, and — given `--account` —
+action schemas, supplements (§3.9: manifest, base upload, the stream, and that an unknown
+work is declined with `unchanged`), circulation (§3.8: manifest, request validation, and — given `--account` —
 search, the medium filter, verify, and snapshot; placing a real hold is opt-in), and — for
 `fragment` plugins — that fragments are fragments, honour
 `X-Bindery-Base`, and carry no JavaScript. XSS vectors from `tests/conformance/vectors/`
@@ -927,3 +1042,4 @@ not a framework, not a base image.
 | 1 (additive) | `capabilities.circulation`, the manifest's `circulation` block, and §3.8 added — library search, holds, and loans, with per-person accounts and an explicit `physical`/`digital` medium on every item. New error codes `not_holdable`, `already_held`, `hold_limit`, `account_blocked`; older hosts already treat unknown codes as `internal`. No version bump: the capability defaults to `false`, a host that does not implement it never calls the new endpoints, and a circulation plugin still serves every required endpoint. |
 | 1 (additive) | `ui.mode: "sandboxed"` added — a full document in an opaque-origin iframe, plugin JavaScript permitted, host communication via the `postMessage` bridge. `fragment` deprecated but unchanged. `iframe` becomes a deprecated alias for `sandboxed`. No version bump: unknown `ui.mode` values already degrade to `declarative`. |
 | 1 (additive) | Several people per installation (§2.3). New headers `X-Bindery-User` and `X-Bindery-Role`; config `scope` (§4.1); `access` on actions and `ui.nav` entries; `ui.adminPaths`. No version bump: every new member is optional with a default that reproduces the old behaviour — `scope` defaults to `install`, `access` to `member` — and an older plugin that ignores the headers still works, with all of its configuration shared as before. |
+| 1 (additive) | `capabilities.supplement`, the manifest's `supplement` block, and §3.9 added — a plugin may add to a book another plugin downloaded (the base is uploaded to it, it returns a replacement or declines) instead of carrying its own downloader. Per-book `auto`/`on`/`off` modes are host state. §3.7 extended so a supplement may hint about books it supplements. No version bump: the capability defaults to `false`, a host that does not implement it never calls the new endpoints, and a supplement still serves every required endpoint. |

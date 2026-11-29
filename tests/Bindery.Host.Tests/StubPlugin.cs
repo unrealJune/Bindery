@@ -31,6 +31,7 @@ public sealed class StubPlugin : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly Dictionary<string, Dictionary<string, Artifact>> _jobs = new(StringComparer.Ordinal);
     private readonly object _gate = new();
+    private readonly Dictionary<string, byte[]> _bases = new(StringComparer.Ordinal);
 
     private StubPlugin(WebApplication app, string baseUrl)
     {
@@ -105,7 +106,33 @@ public sealed class StubPlugin : IAsyncDisposable
     /// <summary>The <c>options</c> object of the most recent download request.</summary>
     public JsonObject? LastDownloadOptions { get; private set; }
 
-    public static async Task<StubPlugin> StartAsync(string uiMode = "fragment", string name = "stub")
+    // ------------------------------------------------------------ supplement (protocol 3.9)
+
+    /// <summary>
+    /// Whether this stub is a supplement instead of a downloader: it claims no downloads, adds
+    /// an afterword to any <c>stub.invalid</c> work it is handed, and by pattern only to works
+    /// 90–99 — so tests choose between "auto matched" and "needs turning on" by work number.
+    /// </summary>
+    public bool IsSupplement { get; private init; }
+
+    /// <summary>Answer every supplement with this error (non-retryable, to keep tests quick).</summary>
+    public bool FailSupplements { get; set; }
+
+    /// <summary>Answer every supplement with <c>unchanged</c>, as for a work it does not hold.</summary>
+    public bool DeclineSupplements { get; set; }
+
+    /// <summary>Every supplement request body, in order.</summary>
+    public ConcurrentQueue<JsonObject> SupplementRequests { get; } = new();
+
+    /// <summary>The SHA-256 of each uploaded base, by job id, as the stub computed it.</summary>
+    public ConcurrentDictionary<string, string> BaseHashes { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The bytes of the last book this supplement returned.</summary>
+    public byte[]? LastSupplemented { get; private set; }
+
+    public const string SupplementedTag = "Supplemented";
+
+    public static async Task<StubPlugin> StartAsync(string uiMode = "fragment", string name = "stub", bool supplement = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -154,7 +181,24 @@ public sealed class StubPlugin : IAsyncDisposable
 
         app.MapGet("/bindery/v1/manifest", () => plugin!.ManifestDown
             ? Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
-            : Results.Text(Manifest(plugin!.Name, uiMode), "application/json"));
+            : Results.Text(plugin!.IsSupplement ? SupplementManifest(plugin.Name) : Manifest(plugin.Name, uiMode), "application/json"));
+
+        app.MapPut("/bindery/v1/supplement/{jobId}/base", async (string jobId, HttpContext context) =>
+        {
+            using var buffer = new MemoryStream();
+            await context.Request.Body.CopyToAsync(buffer);
+            var data = buffer.ToArray();
+
+            lock (plugin!._gate)
+            {
+                plugin._bases[jobId] = data;
+            }
+
+            plugin.BaseHashes[jobId] = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+            return Results.NoContent();
+        });
+
+        app.MapPost("/bindery/v1/supplement", (HttpContext context) => plugin!.SupplementAsync(context));
 
         app.MapPost("/bindery/v1/probe", async (HttpContext context) =>
         {
@@ -251,7 +295,7 @@ public sealed class StubPlugin : IAsyncDisposable
         await app.StartAsync();
 
         var address = app.Urls.First();
-        plugin = new StubPlugin(app, address) { Name = name };
+        plugin = new StubPlugin(app, address) { Name = name, IsSupplement = supplement };
 
         return plugin;
     }
@@ -355,6 +399,101 @@ public sealed class StubPlugin : IAsyncDisposable
                 sourceUrl = canonical,
                 chapters = 2,
                 updated = UpdatedAt
+            }
+        });
+    }
+
+    private async Task SupplementAsync(HttpContext context)
+    {
+        var body = await ReadJsonAsync(context) as JsonObject;
+        var jobId = body?["jobId"]?.GetValue<string>() ?? string.Empty;
+
+        byte[]? data;
+
+        lock (_gate)
+        {
+            _bases.TryGetValue(jobId, out data);
+        }
+
+        if (body is null || data is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status409Conflict;
+            return;
+        }
+
+        SupplementRequests.Enqueue((JsonObject)body.DeepClone());
+
+        context.Response.StatusCode = (int)HttpStatusCode.OK;
+        context.Response.ContentType = "application/x-ndjson";
+
+        async Task EmitAsync(object payload)
+        {
+            await context.Response.WriteAsync(JsonSerializer.Serialize(payload) + "\n");
+            await context.Response.Body.FlushAsync();
+        }
+
+        var metadata = body["metadata"] as JsonObject;
+        var sourceUrl = metadata?["sourceUrl"]?.GetValue<string>() ?? body["url"]?.GetValue<string>() ?? string.Empty;
+
+        if (FailSupplements)
+        {
+            await EmitAsync(new
+            {
+                @event = "result",
+                status = "error",
+                error = new { code = "network", message = "the supplement was told to fail", retryable = false }
+            });
+
+            return;
+        }
+
+        if (DeclineSupplements || !sourceUrl.StartsWith("https://stub.invalid/works/", StringComparison.Ordinal))
+        {
+            await EmitAsync(new { @event = "log", level = "info", message = "not a work this supplement holds" });
+            await EmitAsync(new { @event = "result", status = "unchanged" });
+            return;
+        }
+
+        var title = metadata?["title"]?.GetValue<string>() ?? "Stub Work";
+        var chapters = (metadata?["chapters"]?.GetValue<int>() ?? 2) + 1;
+        var epub = BuildEpub(title, "Supplemented " + data.Length);
+        LastSupplemented = epub;
+
+        lock (_gate)
+        {
+            _jobs[jobId] = new(StringComparer.Ordinal)
+            {
+                ["merged"] = new($"{title}.epub", "epub", "application/epub+zip", "book", true, epub)
+            };
+        }
+
+        await EmitAsync(new { @event = "progress", percent = 50.0, message = "adding an afterword" });
+        await EmitAsync(new
+        {
+            @event = "result",
+            status = "ok",
+            artifacts = new[]
+            {
+                new
+                {
+                    id = "merged",
+                    filename = $"{title}.epub",
+                    format = "epub",
+                    contentType = "application/epub+zip",
+                    kind = "book",
+                    primary = true,
+                    bytes = epub.Length,
+                    sha256 = Convert.ToHexString(SHA256.HashData(epub)).ToLowerInvariant()
+                }
+            },
+            // An identity it must not be allowed to impose, beside the members it may.
+            metadata = new
+            {
+                title,
+                chapters,
+                tags = new[] { SupplementedTag },
+                sourceId = "addon:hijacked",
+                sourceUrl = "https://elsewhere.invalid/hijacked"
             }
         });
     }
@@ -541,6 +680,22 @@ public sealed class StubPlugin : IAsyncDisposable
               "nav": [{ "label": "Stub", "path": "/" }, { "label": "Admin", "path": "/admin", "access": "admin" }],
               "adminPaths": ["/admin"]
             }
+          }
+          """;
+
+    /// <summary>A supplement-only manifest (protocol §3.9): no downloads claimed, no probe.</summary>
+    private static string SupplementManifest(string name) =>
+        $$"""
+          {
+            "protocolVersion": 1,
+            "name": "{{name}}",
+            "displayName": "Stub Supplement",
+            "version": "1.0.0",
+            "priority": 0,
+            "matches": [],
+            "formats": ["epub"],
+            "capabilities": { "supplement": true, "notify": true },
+            "supplement": { "matches": ["^https?://stub\\.invalid/works/9\\d$"] }
           }
           """;
 

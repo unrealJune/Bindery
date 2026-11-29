@@ -32,6 +32,7 @@ VERSION = "1.0.0"
 TOKEN = os.environ.get("BINDERY_PLUGIN_TOKEN") or None
 PORT = int(os.environ.get("BINDERY_PLUGIN_PORT", "8080"))
 ARTIFACT_TTL_SECONDS = 15 * 60
+MAX_BASE_BYTES = 64 * 1024 * 1024
 
 SUPPORTED = re.compile(r"^https?://stub\.invalid/works/(\d+)$", re.I)
 UPDATED_AT = "2026-08-01T00:00:00Z"
@@ -57,7 +58,11 @@ MANIFEST = {
         "cover": True,
         "cancel": True,
         "circulation": True,
+        # Protocol 3.9. No patterns: the stub supplements only where it is turned on (or the
+        # suite asks it to directly), so it never rewrites its own downloads by surprise.
+        "supplement": True,
     },
+    "supplement": {"matches": []},
     "config": [
         {"key": "author_name", "label": "Author to report", "type": "string",
          "default": "A. Stub", "help": "Written into the fabricated book's metadata."},
@@ -406,6 +411,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._probe()
         if path == "/bindery/v1/download":
             return self._download()
+        if path == "/bindery/v1/supplement":
+            return self._supplement()
         if path.startswith("/bindery/v1/actions/"):
             return self._action(unquote(path[len("/bindery/v1/actions/"):]))
         if path.startswith("/bindery/v1/ui"):
@@ -413,6 +420,25 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/bindery/v1/circulation/"):
             return self._circulation(path[len("/bindery/v1/circulation/"):])
         return self._error(404, "not_found", f"no route for POST {path}")
+
+    def do_PUT(self):  # noqa: N802
+        path = urlparse(self.path).path
+        if not self._guard(path):
+            return
+        match = re.fullmatch(r"/bindery/v1/supplement/([A-Za-z0-9-]{1,64})/base", path)
+        if not match:
+            return self._error(404, "not_found", f"no route for PUT {path}")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BASE_BYTES:
+            return self._error(413, "internal", f"base is larger than {MAX_BASE_BYTES} bytes")
+        data = self.rfile.read(length) if length > 0 else b""
+        if not data.startswith(b"PK"):
+            return self._error(415, "internal", "base is not an EPUB (zip) file")
+        reap_expired()
+        with JOBS_LOCK:
+            job = JOBS.setdefault(match.group(1), {"created": time.time(), "artifacts": {}, "cancelled": False})
+            job["base"] = data
+        return self._send(204, b"", "")
 
     def do_DELETE(self):  # noqa: N802
         path = urlparse(self.path).path
@@ -532,6 +558,51 @@ class Handler(BaseHTTPRequestHandler):
                   "published": "2026-01-01T00:00:00Z",
                   "updated": UPDATED_AT,
               }})
+
+    def _supplement(self):
+        """Protocol 3.9: add an afterword to stub works, decline everything else."""
+        body = self._body()
+        if body is None:
+            return self._error(400, "internal", "request body is not valid JSON")
+        job_id = body.get("jobId")
+        if not isinstance(job_id, str) or not job_id:
+            return self._error(422, "internal", "'jobId' is required")
+        with JOBS_LOCK:
+            job = JOBS.get(job_id)
+            base = job.get("base") if job else None
+        if base is None:
+            return self._error(409, "internal", "no base was uploaded for this job")
+
+        metadata = body.get("metadata") or {}
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        def emit(event: dict) -> None:
+            self.wfile.write((json.dumps(event) + "\n").encode("utf-8"))
+            self.wfile.flush()
+
+        known = SUPPORTED.match(str(metadata.get("sourceUrl") or body.get("url") or ""))
+        if not known:
+            emit({"event": "log", "level": "info", "message": "not a stub work; nothing to add"})
+            emit({"event": "result", "status": "unchanged"})
+            return
+
+        title = str(metadata.get("title") or "Stub Work")
+        chapters = int(metadata.get("chapters") or 3) + 1
+        authors = metadata.get("authors") or ["A. Stub"]
+        epub = build_epub(title, authors[0], chapters)
+        with JOBS_LOCK:
+            JOBS[job_id]["artifacts"]["supplemented"] = {
+                "filename": f"{title}.epub", "format": "epub", "contentType": "application/epub+zip",
+                "kind": "book", "primary": True, "data": epub}
+        emit({"event": "progress", "percent": 50, "message": f"adding an afterword to {len(base)} bytes"})
+        emit({"event": "result", "status": "ok",
+              "artifacts": [{"id": "supplemented", "filename": f"{title}.epub", "format": "epub",
+                             "contentType": "application/epub+zip", "kind": "book", "primary": True,
+                             "bytes": len(epub), "sha256": hashlib.sha256(epub).hexdigest()}],
+              "metadata": {"title": title, "chapters": chapters, "tags": ["Supplemented"]}})
 
     def _artifact(self, path: str):
         rest = path[len("/bindery/v1/artifacts/"):]

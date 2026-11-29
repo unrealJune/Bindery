@@ -34,5 +34,33 @@ class AdminSplitTests(unittest.TestCase):
         self.assertEqual(ADMIN_ACTIONS, declared)
 
 
+
+class SupplementManifestTests(unittest.TestCase):
+    """Protocol §3.9: Hedgerow adds to books and claims none of them as downloads."""
+
+    def test_it_claims_no_downloads(self):
+        manifest = build_manifest()
+        self.assertEqual([], manifest["matches"])
+        self.assertFalse(manifest["capabilities"]["probe"])
+
+    def test_it_supplements_royal_road_and_the_mirror(self):
+        import re
+
+        manifest = build_manifest()
+        self.assertTrue(manifest["capabilities"]["supplement"])
+        patterns = [re.compile(p, re.I) for p in manifest["supplement"]["matches"]]
+        for url in ("https://www.royalroad.com/fiction/140087", "https://hungryshedgerow.net/table-of-contents/"):
+            with self.subTest(url=url):
+                self.assertTrue(any(p.match(url) for p in patterns))
+        for url in ("https://royalroad.com.evil/fiction/1", "https://example.com/"):
+            with self.subTest(url=url):
+                self.assertFalse(any(p.match(url) for p in patterns))
+
+    def test_the_old_scrape_action_is_gone(self):
+        names = {action["name"] for action in build_manifest()["actions"]}
+        self.assertNotIn("rescan", names)
+        self.assertIn("link", names)
+
+
 if __name__ == "__main__":
     unittest.main()

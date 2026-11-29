@@ -26,6 +26,7 @@ public sealed class BookIndexer(BinderyDbContext db, LibraryStore library, ILogg
             .Include(book => book.Files)
             .Include(book => book.Shelf)
             .Include(book => book.Sources)
+            .Include(book => book.Supplements)
             .FirstOrDefaultAsync(book => book.Id == id || book.DirectoryPath == directoryPath, cancellationToken);
 
     /// <summary>
@@ -125,6 +126,7 @@ public sealed class BookIndexer(BinderyDbContext db, LibraryStore library, ILogg
         }
 
         SyncSources(book, metadata.AllSources());
+        SyncSupplements(book, SidecarSupplement.Fold(metadata.Supplements ?? []));
 
         await db.SaveChangesAsync(cancellationToken);
         return new IndexedBook(book, isNew);
@@ -167,6 +169,30 @@ public sealed class BookIndexer(BinderyDbContext db, LibraryStore library, ILogg
                 book.Sources.Remove(row);
                 db.BookSources.Remove(row);
             }
+        }
+    }
+
+    /// <summary>Makes the index's supplement rows exactly the sidecar's, in place like sources.</summary>
+    private void SyncSupplements(BookEntity book, IReadOnlyList<SidecarSupplement> wanted)
+    {
+        var byPlugin = book.Supplements.ToDictionary(row => row.Plugin, StringComparer.Ordinal);
+
+        foreach (var entry in wanted)
+        {
+            if (!byPlugin.Remove(entry.Plugin, out var row))
+            {
+                row = new BookSupplementEntity { Book = book, Plugin = entry.Plugin };
+                book.Supplements.Add(row);
+            }
+
+            row.Mode = entry.Mode;
+            row.AppliedAt = entry.AppliedAt;
+        }
+
+        foreach (var row in byPlugin.Values)
+        {
+            book.Supplements.Remove(row);
+            db.BookSupplements.Remove(row);
         }
     }
 
@@ -218,6 +244,7 @@ public sealed class BookIndexer(BinderyDbContext db, LibraryStore library, ILogg
         await entry.Collection(candidate => candidate.Files).LoadAsync(cancellationToken);
         await entry.Collection(candidate => candidate.Shelf).LoadAsync(cancellationToken);
         await entry.Collection(candidate => candidate.Sources).LoadAsync(cancellationToken);
+        await entry.Collection(candidate => candidate.Supplements).LoadAsync(cancellationToken);
     }
 
     private async Task<AuthorEntity> GetOrAddAuthorAsync(string name, CancellationToken cancellationToken) =>
