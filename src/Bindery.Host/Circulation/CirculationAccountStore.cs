@@ -12,6 +12,9 @@ public sealed record PickupLocationView(string Id, string Name);
 
 public sealed record ConnectResult(CirculationAccountEntity? Account, string? Problem);
 
+/// <summary>An account's fields with its secrets decrypted, or the fact that they could not be.</summary>
+public sealed record AccountFields(IReadOnlyDictionary<string, string> Values, bool SecretsReadable);
+
 /// <summary>
 /// People's library accounts, with their secrets encrypted at rest.
 /// </summary>
@@ -26,6 +29,12 @@ public sealed record ConnectResult(CirculationAccountEntity? Account, string? Pr
 /// better experience — a typo is reported now, not as a sync failure later — and the reason
 /// the library's own name can be shown instead of a select-box value.
 /// </para>
+/// <para>
+/// Secrets are sealed to the account they belong to: the Data Protection purpose includes the
+/// owner and the account id, so a ciphertext copied onto another row — someone else's account,
+/// or one's own second card — does not decrypt there. Rows written before that (no
+/// <see cref="SealedPrefix"/>) are still read, and are re-sealed on their next sync.
+/// </para>
 /// </remarks>
 public sealed class CirculationAccountStore(
     BinderyDbContext db,
@@ -34,6 +43,9 @@ public sealed class CirculationAccountStore(
     IDataProtectionProvider protection,
     ILogger<CirculationAccountStore> logger)
 {
+    /// <summary>Marks secrets sealed to their account (owner + id), not just to the subsystem.</summary>
+    public const string SealedPrefix = "v2:";
+
     private readonly IDataProtector _protector = protection.CreateProtector("Bindery.CirculationAccounts.v1");
 
     /// <summary>Plugins a person can connect an account to.</summary>
@@ -114,7 +126,7 @@ public sealed class CirculationAccountStore(
             return new ConnectResult(null, "The plugin for this card is not available right now.");
         }
 
-        var existing = Fields(entity);
+        var existing = Fields(entity).Values;
         var secretsSet = spec.AccountFields.AsList()
             .Where(field => field.Type.IsSecret && existing.ContainsKey(field.Key))
             .Select(field => field.Key)
@@ -136,11 +148,81 @@ public sealed class CirculationAccountStore(
         }
 
         Apply(entity, spec, fields, verified.Value!);
-        entity.NeedsAttention = false;
-        entity.LastError = null;
+        ResetHealth(entity);
         await db.SaveChangesAsync(cancellationToken);
 
         return new ConnectResult(entity, null);
+    }
+
+    /// <summary>
+    /// Checks the saved credentials with the library again, without the person retyping them —
+    /// for a card that stopped syncing when the person knows its PIN is right.
+    /// </summary>
+    public async Task<ConnectResult> ReverifyAsync(string owner, Guid id, CancellationToken cancellationToken)
+    {
+        var entity = await FindAsync(owner, id, cancellationToken);
+
+        if (entity is null)
+        {
+            return new ConnectResult(null, "That library card is not connected.");
+        }
+
+        var (descriptor, spec) = Resolve(entity.Plugin);
+
+        if (descriptor is null || spec is null)
+        {
+            return new ConnectResult(null, "The plugin for this card is not available right now.");
+        }
+
+        var fields = Fields(entity);
+
+        if (!fields.SecretsReadable)
+        {
+            return new ConnectResult(null, CirculationMessages.SecretsUnreadable);
+        }
+
+        var verified = await VerifyAsync(descriptor, owner, entity.Id, fields.Values, cancellationToken);
+
+        if (verified.Problem is not null)
+        {
+            return new ConnectResult(null, verified.Problem);
+        }
+
+        Apply(entity, spec, fields.Values, verified.Value!);
+        ResetHealth(entity);
+        await db.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation("re-verified a {Plugin} account at {Library}", entity.Plugin, entity.LibraryName);
+        return new ConnectResult(entity, null);
+    }
+
+    /// <summary>
+    /// Brings an account's stored secrets up to date: sealed to the account, and every field
+    /// the plugin now declares secret moved out of the plain JSON (a plugin may promote a
+    /// field, as BiblioCommons did with the card number). Returns whether anything changed;
+    /// the caller saves.
+    /// </summary>
+    public bool Reseal(CirculationAccountEntity entity, Protocol.CirculationSpec spec)
+    {
+        var secretKeys = SecretKeys(spec);
+        var plainHasSecrets = PlainFields(entity).Keys.Any(secretKeys.Contains);
+        var legacy = !string.IsNullOrEmpty(entity.ProtectedSecrets) && !entity.ProtectedSecrets.StartsWith(SealedPrefix, StringComparison.Ordinal);
+
+        if (!plainHasSecrets && !legacy)
+        {
+            return false;
+        }
+
+        var fields = Fields(entity);
+
+        if (!fields.SecretsReadable)
+        {
+            return false;
+        }
+
+        Seal(entity, secretKeys, fields.Values);
+        logger.LogInformation("re-sealed the stored credentials of a {Plugin} account", entity.Plugin);
+        return true;
     }
 
     public async Task<bool> RemoveAsync(string owner, Guid id, CancellationToken cancellationToken)
@@ -157,9 +239,20 @@ public sealed class CirculationAccountStore(
         return true;
     }
 
-    /// <summary>The account as the protocol sends it, secrets decrypted.</summary>
+    /// <summary>The account as the protocol sends it, with whatever secrets could be decrypted.</summary>
+    /// <remarks>For calls that do not need the secrets, such as search. Anything that signs in
+    /// uses <see cref="TryToProtocol"/>, so unreadable secrets are never sent as missing ones —
+    /// a plugin would rightly call that a refusal of the credentials.</remarks>
     public CirculationCore.Account ToProtocol(CirculationAccountEntity entity) =>
-        new(entity.Id.ToString("D"), Fields(entity).ToFSharpMap());
+        new(entity.Id.ToString("D"), Fields(entity).Values.ToFSharpMap());
+
+    /// <summary>The account as the protocol sends it, or false if its secrets cannot be decrypted.</summary>
+    public bool TryToProtocol(CirculationAccountEntity entity, out CirculationCore.Account account)
+    {
+        var fields = Fields(entity);
+        account = new CirculationCore.Account(entity.Id.ToString("D"), fields.Values.ToFSharpMap());
+        return fields.SecretsReadable;
+    }
 
     /// <summary>The non-secret field values, for prefilling an edit form.</summary>
     public static IReadOnlyDictionary<string, string> PlainFields(CirculationAccountEntity entity) =>
@@ -179,31 +272,64 @@ public sealed class CirculationAccountStore(
 
     // ------------------------------------------------------------ internals
 
-    private Dictionary<string, string> Fields(CirculationAccountEntity entity)
+    private AccountFields Fields(CirculationAccountEntity entity)
     {
         var fields = new Dictionary<string, string>(PlainFields(entity), StringComparer.Ordinal);
 
         if (string.IsNullOrEmpty(entity.ProtectedSecrets))
         {
-            return fields;
+            return new AccountFields(fields, true);
         }
 
         try
         {
-            var secrets = JsonSerializer.Deserialize<Dictionary<string, string>>(_protector.Unprotect(entity.ProtectedSecrets));
+            var stored = entity.ProtectedSecrets;
+            var json = stored.StartsWith(SealedPrefix, StringComparison.Ordinal)
+                ? SealFor(entity).Unprotect(stored[SealedPrefix.Length..])
+                : _protector.Unprotect(stored);
 
-            foreach (var (key, value) in secrets ?? [])
+            foreach (var (key, value) in JsonSerializer.Deserialize<Dictionary<string, string>>(json) ?? [])
             {
                 fields[key] = value;
             }
-        }
-        catch (Exception ex)
-        {
-            // Lost data-protection keys make secrets unrecoverable; the person re-enters them.
-            logger.LogError(ex, "could not decrypt the secrets of circulation account {Account}", entity.Id);
-        }
 
-        return fields;
+            return new AccountFields(fields, true);
+        }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or JsonException)
+        {
+            // Lost or replaced data-protection keys, or a ciphertext that belongs to another
+            // row. Never guessed around: the person re-enters the credentials.
+            logger.LogError(ex, "could not decrypt the secrets of circulation account {Account}", entity.Id);
+            return new AccountFields(fields, false);
+        }
+    }
+
+    private IDataProtector SealFor(CirculationAccountEntity entity) =>
+        _protector.CreateProtector("sealed", entity.Owner, entity.Id.ToString("D"));
+
+    private void Seal(CirculationAccountEntity entity, IReadOnlySet<string> secretKeys, IReadOnlyDictionary<string, string> fields)
+    {
+        var plain = fields.Where(pair => !secretKeys.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
+        var secret = fields.Where(pair => secretKeys.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
+
+        entity.FieldsJson = JsonSerializer.Serialize(plain);
+        entity.ProtectedSecrets = secret.Count == 0
+            ? string.Empty
+            : SealedPrefix + SealFor(entity).Protect(JsonSerializer.Serialize(secret));
+    }
+
+    private static HashSet<string> SecretKeys(Protocol.CirculationSpec spec) =>
+        spec.AccountFields.AsList().Where(f => f.Type.IsSecret).Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
+
+    public static void ResetHealth(CirculationAccountEntity entity)
+    {
+        entity.NeedsAttention = false;
+        entity.LastError = null;
+        entity.ConsecutiveFailures = 0;
+        entity.CredentialRefusals = 0;
+        entity.FailingSince = null;
+        entity.StallNotifiedAt = null;
+        entity.NextAttemptAt = DateTimeOffset.UtcNow;
     }
 
     private static Dictionary<string, string> Normalize(
@@ -247,9 +373,9 @@ public sealed class CirculationAccountStore(
             {
                 CirculationCore.Reply<CirculationCore.Verified>.Answered answered => (answered.Item, null),
                 CirculationCore.Reply<CirculationCore.Verified>.Refused refused =>
-                    (null, refused.Item.Code.IsAuthRequired
+                    (null, refused.Item.Code.IsAuthRequired && !refused.Item.Retryable
                         ? "The library did not accept that card number and PIN."
-                        : refused.Item.Message),
+                        : $"Couldn't check the card with the library: {CirculationMessages.Sentence(refused.Item.Message)}"),
                 _ => (null, "The plugin answered with something unrecognizable.")
             };
         }
@@ -267,13 +393,7 @@ public sealed class CirculationAccountStore(
         IReadOnlyDictionary<string, string> fields,
         CirculationCore.Verified verified)
     {
-        var secretKeys = spec.AccountFields.AsList().Where(f => f.Type.IsSecret).Select(f => f.Key).ToHashSet(StringComparer.Ordinal);
-
-        var plain = fields.Where(pair => !secretKeys.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
-        var secret = fields.Where(pair => secretKeys.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
-
-        entity.FieldsJson = JsonSerializer.Serialize(plain);
-        entity.ProtectedSecrets = secret.Count == 0 ? string.Empty : _protector.Protect(JsonSerializer.Serialize(secret));
+        Seal(entity, SecretKeys(spec), fields);
         entity.LibraryName = Clip(verified.LibraryName, 200);
         entity.DisplayName = verified.DisplayName.OrNull() is { } name ? Clip(name, 200) : null;
         entity.PickupLocationsJson = JsonSerializer.Serialize(

@@ -12,9 +12,11 @@ namespace Bindery.Host.Circulation;
 /// <remarks>
 /// Picking <em>which</em> accounts are due is all this does; the sync itself is
 /// <see cref="CirculationService.SyncAsync(CirculationAccountEntity, CancellationToken)"/>,
-/// the same path the "Sync now" button takes. An account whose credentials the library
-/// refused is skipped until the person re-enters them: retrying a wrong PIN every half hour
-/// is how a library card gets locked.
+/// the same path the "Sync now" button takes. Each account carries its own next-attempt time:
+/// the regular interval after a success, a growing backoff after failures
+/// (<c>Circulation.SyncHealth</c>). An account waiting for its owner — refused credentials,
+/// confirmed — has none, and is skipped until the person acts: retrying a wrong PIN every
+/// half hour is how a library card gets locked.
 /// </remarks>
 public sealed class CirculationSyncWorker(
     IServiceScopeFactory scopes,
@@ -56,28 +58,37 @@ public sealed class CirculationSyncWorker(
 
     private async Task SweepAsync(CancellationToken cancellationToken)
     {
-        var settings = options.Value.Circulation;
-        var cutoff = DateTimeOffset.UtcNow - settings.SyncInterval;
-
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<BinderyDbContext>();
         var service = scope.ServiceProvider.GetRequiredService<CirculationService>();
 
-        var due = await db.CirculationAccounts
-            .Where(account => !account.NeedsAttention && (account.LastAttemptAt == null || account.LastAttemptAt <= cutoff))
-            .OrderBy(account => account.LastAttemptAt)
-            .Take(Math.Max(1, settings.MaxPerSweep))
-            .ToListAsync(cancellationToken);
-
-        foreach (var account in due)
+        foreach (var account in await DueAsync(db, options.Value.Circulation, DateTimeOffset.UtcNow, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var result = await service.SyncAsync(account, cancellationToken);
 
-            if (!result.Succeeded)
-            {
-                logger.LogInformation("could not sync a {Plugin} account: {Problem}", account.Plugin, result.Problem);
-            }
+            // Failures are logged, with the plugin's own words, by the service.
+            await service.SyncAsync(account, cancellationToken);
         }
+    }
+
+    /// <summary>Accounts whose next sync is due, most overdue first. Public for tests.</summary>
+    public static async Task<List<CirculationAccountEntity>> DueAsync(
+        BinderyDbContext db,
+        CirculationOptions settings,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var cutoff = now - settings.SyncInterval;
+
+        // Accounts from before next-attempt times existed have none, and go by their last
+        // attempt as everything used to; the first sync gives them one.
+        return await db.CirculationAccounts
+            .Where(account => !account.NeedsAttention)
+            .Where(account => account.NextAttemptAt != null
+                ? account.NextAttemptAt <= now
+                : account.LastAttemptAt == null || account.LastAttemptAt <= cutoff)
+            .OrderBy(account => account.NextAttemptAt ?? account.LastAttemptAt)
+            .Take(Math.Max(1, settings.MaxPerSweep))
+            .ToListAsync(cancellationToken);
     }
 }

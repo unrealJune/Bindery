@@ -810,3 +810,158 @@ let describe (medium: Medium) (event: Event) : string =
         | Physical -> sprintf "Waiting for you — pick it up by %s." (date until)
         | Digital -> sprintf "Waiting for you — borrow it by %s." (date until)
     | DueReminder due -> sprintf "Due back %s." (date due)
+
+// ---------------------------------------------------------------- keeping accounts in sync
+
+/// Why a sync produced no snapshot, as far as deciding what to do next is concerned.
+///
+/// Every failure is one of these, and the distinction is the whole point: a library outage
+/// and a wrong PIN both end a sync, but one should be retried quietly and the other must not
+/// be retried more than once, because repeated failed sign-ins are how a library locks a card.
+type SyncFailure =
+    /// The library looked at the card number and PIN and rejected them.
+    | CredentialsRefused
+    /// Bindery cannot produce the credentials at all — they could not be decrypted. Nothing
+    /// is sent to the library; only the person can fix it.
+    | CredentialsUnavailable
+    /// The library asked to slow down.
+    | Throttled
+    /// Something that usually fixes itself: an outage, a timeout, a plugin restarting.
+    | Transient
+    /// Something that will not fix itself in minutes: the site changed shape, the card is
+    /// blocked. Still retried, slowly, because it may be fixed upstream without anyone here.
+    | Persistent
+
+    member this.Wire =
+        match this with
+        | CredentialsRefused -> "credentials_refused"
+        | CredentialsUnavailable -> "credentials_unavailable"
+        | Throttled -> "throttled"
+        | Transient -> "transient"
+        | Persistent -> "persistent"
+
+module SyncFailure =
+    /// A plugin's refusal, read conservatively. `auth_required` is only a refusal of the
+    /// credentials when the plugin is sure (`retryable: false`, the protocol default); a
+    /// plugin that says it might be wrong is believed, and the sync is simply retried.
+    let ofError (error: ProtocolError) =
+        match error.Code with
+        | AuthRequired when not error.Retryable -> CredentialsRefused
+        | AuthRequired -> Transient
+        | RateLimited -> Throttled
+        | _ when error.Retryable -> Transient
+        | _ -> Persistent
+
+/// How the host paces syncs of an account that is failing. Host configuration.
+type SyncPolicy =
+    {
+      /// Between successful syncs.
+      Interval: TimeSpan
+      /// First retry after a transient failure; doubles with each failure in a row.
+      RetryDelay: TimeSpan
+      /// First retry after throttling or a persistent failure; doubles likewise.
+      SlowRetryDelay: TimeSpan
+      /// No retry is ever further away than this.
+      MaxRetryDelay: TimeSpan
+      /// Before trying refused credentials again, to confirm they really are wrong.
+      CredentialRetryDelay: TimeSpan
+      /// Refusals since the last success after which syncing stops and the person is asked.
+      RefusalsBeforeAttention: int
+      /// How long an account may go unsynced before the person is told it is stuck.
+      StalledAfter: TimeSpan }
+
+    static member Default =
+        { Interval = TimeSpan.FromMinutes 30.0
+          RetryDelay = TimeSpan.FromMinutes 10.0
+          SlowRetryDelay = TimeSpan.FromHours 1.0
+          MaxRetryDelay = TimeSpan.FromHours 6.0
+          CredentialRetryDelay = TimeSpan.FromHours 1.0
+          RefusalsBeforeAttention = 2
+          StalledAfter = TimeSpan.FromHours 24.0 }
+
+/// What the host remembers about an account's recent syncs.
+type SyncHealth =
+    { Failures: int
+      /// Credential refusals since the last successful sync. Not reset by other failures:
+      /// a library counts failed sign-ins, not failed syncs, so neither does this.
+      Refusals: int
+      FailingSince: DateTimeOffset option
+      NeedsAttention: bool }
+
+    static member Healthy =
+        { Failures = 0
+          Refusals = 0
+          FailingSince = None
+          NeedsAttention = false }
+
+/// The decision after one sync.
+type SyncDecision =
+    { Health: SyncHealth
+      /// When to sync next; None while the account waits for the person.
+      NextAttempt: DateTimeOffset option
+      /// True only on the sync that stopped the account, so the person is told exactly once.
+      Parked: bool }
+
+module SyncHealth =
+    /// `jitter` is in [-1, 1] and spreads a delay by up to ±20%, so cards that failed in the
+    /// same library outage do not all come back in the same minute. A parameter rather than
+    /// a call to Random, so the rules stay a pure function.
+    let private spread (jitter: float) (delay: TimeSpan) =
+        let factor = 1.0 + 0.2 * (max -1.0 (min 1.0 jitter))
+        TimeSpan.FromTicks(int64 (float delay.Ticks * factor))
+
+    let private backoff (policy: SyncPolicy) (first: TimeSpan) (failures: int) =
+        let doublings = max 0 (min 16 (failures - 1))
+        let delay = float first.Ticks * Math.Pow(2.0, float doublings)
+        TimeSpan.FromTicks(int64 (min delay (float policy.MaxRetryDelay.Ticks)))
+
+    let succeeded (policy: SyncPolicy) (now: DateTimeOffset) (jitter: float) : SyncDecision =
+        { Health = SyncHealth.Healthy
+          NextAttempt = Some(now + spread jitter policy.Interval)
+          Parked = false }
+
+    let failed
+        (policy: SyncPolicy)
+        (now: DateTimeOffset)
+        (jitter: float)
+        (before: SyncHealth)
+        (failure: SyncFailure)
+        : SyncDecision =
+        let failures = before.Failures + 1
+        let since = before.FailingSince |> Option.defaultValue now
+
+        let after refusals attention =
+            { Failures = failures
+              Refusals = refusals
+              FailingSince = Some since
+              NeedsAttention = attention }
+
+        let park refusals =
+            { Health = after refusals true
+              NextAttempt = None
+              Parked = not before.NeedsAttention }
+
+        let retry refusals delay =
+            { Health = after refusals false
+              NextAttempt = Some(now + spread jitter delay)
+              Parked = false }
+
+        match failure with
+        | CredentialsUnavailable -> park before.Refusals
+        | CredentialsRefused ->
+            let refusals = before.Refusals + 1
+
+            if refusals >= max 1 policy.RefusalsBeforeAttention then
+                park refusals
+            else
+                retry refusals policy.CredentialRetryDelay
+        | Throttled
+        | Persistent -> retry before.Refusals (backoff policy policy.SlowRetryDelay failures)
+        | Transient -> retry before.Refusals (backoff policy policy.RetryDelay failures)
+
+    /// Whether an account has been failing long enough that the person should hear about it.
+    /// Parked accounts are told about when they park; this is for the ones still retrying.
+    let stalled (policy: SyncPolicy) (now: DateTimeOffset) (health: SyncHealth) =
+        not health.NeedsAttention
+        && health.Failures > 0
+        && health.FailingSince |> Option.exists (fun since -> now - since >= policy.StalledAfter)

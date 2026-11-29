@@ -43,6 +43,22 @@ public sealed class BinderyOptions
     public CirculationOptions Circulation { get; set; } = new();
 
     public NotificationOptions Notifications { get; set; } = new();
+
+    public KeyProtectionOptions KeyProtection { get; set; } = new();
+}
+
+/// <summary>
+/// The certificate that seals the data-protection key ring at rest — see
+/// <c>Security/KeyRingProtection.cs</c>. Both paths or neither; PEM files, as a Kubernetes TLS
+/// secret mounts them.
+/// </summary>
+public sealed class KeyProtectionOptions
+{
+    public string? CertificatePath { get; set; }
+
+    public string? KeyPath { get; set; }
+
+    public bool Enabled => !string.IsNullOrWhiteSpace(CertificatePath) || !string.IsNullOrWhiteSpace(KeyPath);
 }
 
 /// <summary>
@@ -73,6 +89,33 @@ public sealed class CirculationOptions
 
     /// <summary>Finished holds and returned loans kept on the board, newest first.</summary>
     public int HistoryLimit { get; set; } = 50;
+
+    /// <summary>First retry after a sync fails for a transient reason; doubles each time.</summary>
+    public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>First retry after the library throttles, or after a failure that will not
+    /// fix itself in minutes; doubles each time.</summary>
+    public TimeSpan SlowRetryDelay { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>The longest a failing account waits between attempts.</summary>
+    public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromHours(6);
+
+    /// <summary>Wait before trying credentials the library refused once, to confirm them.</summary>
+    public TimeSpan CredentialRetryDelay { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Refusals of a card's PIN, since its last good sync, after which syncing stops and the
+    /// person is asked. Two: one refusal during a library outage is not evidence, two an
+    /// hour apart is — and two is far below any library's lockout threshold.
+    /// </summary>
+    public int RefusalsBeforeAttention { get; set; } = 2;
+
+    /// <summary>How long a card may go without a good sync before its owner is told.</summary>
+    public TimeSpan StalledAfter { get; set; } = TimeSpan.FromHours(24);
+
+    public Bindery.Core.Circulation.SyncPolicy ToPolicy() => new(
+        SyncInterval, RetryDelay, SlowRetryDelay, MaxRetryDelay, CredentialRetryDelay,
+        RefusalsBeforeAttention, StalledAfter);
 }
 
 /// <summary>

@@ -164,10 +164,13 @@ class LiveShape(unittest.TestCase):
                                                                   "status": "ACTIVE"}}, "bibs": BIBS},
                             "borrowing": {"holds": {"items": [f"h{number}"],
                                                     "pagination": {"count": 2, "page": number, "limit": 1, "pages": 2}}}})
+        # Checkouts first: its URL carries page=1 too. With the routes the other way round the
+        # checkouts call was answered with a holds page, and only passed because a listing
+        # that was not one used to read as "no loans".
         session = session_with([
-            ("page=1", holds(1)), ("page=2", holds(2)),
             ("/checkouts", gateway({"entities": {"checkouts": {}}, "borrowing": {"checkouts": {
-                "items": [], "pagination": {"count": 0, "page": 1, "limit": 50, "pages": 0}}}}))])
+                "items": [], "pagination": {"count": 0, "page": 1, "limit": 50, "pages": 0}}}})),
+            ("page=1", holds(1)), ("page=2", holds(2))])
         self.assertEqual(["h1", "h2"], [h["id"] for h in account.snapshot(session)["holds"]])
 
 

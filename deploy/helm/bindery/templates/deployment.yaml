@@ -60,11 +60,22 @@ spec:
                   name: {{ . }}
                   key: {{ $.Values.bindery.notifications.email.passwordSecret.key }}
             {{- end }}
+            {{- if .Values.bindery.keyProtection.existingSecret }}
+            - name: Bindery__KeyProtection__CertificatePath
+              value: /etc/bindery/key-protection/tls.crt
+            - name: Bindery__KeyProtection__KeyPath
+              value: /etc/bindery/key-protection/tls.key
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data
             - name: library
               mountPath: /library
+            {{- if .Values.bindery.keyProtection.existingSecret }}
+            - name: key-protection
+              mountPath: /etc/bindery/key-protection
+              readOnly: true
+            {{- end }}
             # The root filesystem is read-only, and .NET still wants somewhere to put
             # temporary files.
             - name: tmp
@@ -121,6 +132,14 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- with .Values.bindery.keyProtection.existingSecret }}
+        - name: key-protection
+          secret:
+            secretName: {{ . }}
+            # Group-readable: the container runs as a non-root user whose access to volumes
+            # is the pod's fsGroup. 0400 would leave the key readable by root alone.
+            defaultMode: 0440
+        {{- end }}
         - name: data
           {{- if .Values.persistence.data.enabled }}
           persistentVolumeClaim:

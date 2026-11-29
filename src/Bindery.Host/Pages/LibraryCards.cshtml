@@ -52,11 +52,21 @@
 
         @if (account.NeedsAttention)
         {
-            <p class="notice notice-error" role="alert">The library refused this card's PIN. Syncing is paused so the card is not locked — re-enter it below.</p>
+            <p class="notice notice-error" role="alert">@(account.LastError ?? "Syncing is paused until this card's details are entered again.")</p>
+            <form method="post" asp-page-handler="Retry" class="plugin-refresh">
+                <input type="hidden" name="account" value="@account.Id" />
+                <button class="button button-secondary" type="submit"><span>Check the saved PIN again</span></button>
+            </form>
         }
         else if (account.LastError is not null)
         {
-            <p class="notice notice-warn" role="status">Last sync: @account.LastError</p>
+            <p class="notice notice-warn" role="status">
+                @account.LastError
+                @if (account.NextAttemptAt is { } next)
+                {
+                    <span>Next try @next.ToLocalTime().ToString("ddd HH:mm").</span>
+                }
+            </p>
         }
 
         @if (spec is not null)

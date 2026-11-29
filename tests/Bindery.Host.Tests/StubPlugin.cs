@@ -511,8 +511,10 @@ public sealed class StubPlugin : IAsyncDisposable
         var card = fields["card"]?.GetValue<string>() ?? string.Empty;
         var pin = fields["pin"]?.GetValue<string>();
 
+        // Retryable as the protocol's table defaults it, as a real plugin would say.
         IResult Refuse(string code, string message) =>
-            Results.Json(new { status = "error", error = new { code, message, retryable = false } });
+            Results.Json(new { status = "error", error = new { code, message,
+                retryable = code is "network" or "rate_limited" or "internal" } });
 
         if (route == "search")
         {
@@ -653,7 +655,7 @@ public sealed class StubPlugin : IAsyncDisposable
             "capabilities": { "probe": true, "update": true, "metadata": true, "cover": true, "cancel": true, "circulation": true },
             "circulation": {
               "accountFields": [
-                { "key": "card", "label": "Card number", "type": "string", "required": true },
+                { "key": "card", "label": "Card number", "type": "secret", "required": true },
                 { "key": "pin", "label": "PIN", "type": "secret", "required": true }
               ],
               "holdOperations": ["cancel", "suspend", "resume"]

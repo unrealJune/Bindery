@@ -278,12 +278,21 @@ namespace Bindery.Host.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("ConsecutiveFailures")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("CreatedAt")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CredentialRefusals")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("DisplayName")
                         .HasMaxLength(200)
                         .HasColumnType("TEXT");
+
+                    b.Property<long?>("FailingSince")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("FieldsJson")
                         .IsRequired()
@@ -307,6 +316,9 @@ namespace Bindery.Host.Data.Migrations
                     b.Property<bool>("NeedsAttention")
                         .HasColumnType("INTEGER");
 
+                    b.Property<long?>("NextAttemptAt")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Owner")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -324,6 +336,9 @@ namespace Bindery.Host.Data.Migrations
                     b.Property<string>("ProtectedSecrets")
                         .IsRequired()
                         .HasColumnType("TEXT");
+
+                    b.Property<long?>("StallNotifiedAt")
+                        .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
 

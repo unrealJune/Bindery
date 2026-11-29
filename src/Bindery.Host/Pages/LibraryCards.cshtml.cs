@@ -99,6 +99,25 @@ public sealed class LibraryCardsModel(
         return RedirectToPage();
     }
 
+    /// <summary>Checks the saved PIN with the library again, for a card that stopped syncing.</summary>
+    public async Task<IActionResult> OnPostRetryAsync(Guid account, CancellationToken cancellationToken)
+    {
+        var result = await accounts.ReverifyAsync(Identity.SubjectOf(User), account, cancellationToken);
+
+        if (result.Account is null)
+        {
+            TempData["Notice"] = result.Problem;
+            return RedirectToPage();
+        }
+
+        var sync = await circulation.SyncAsync(result.Account, cancellationToken);
+        TempData["Notice"] = sync.Succeeded
+            ? $"{result.Account.LibraryName} accepted the card again, and it is syncing."
+            : $"{result.Account.LibraryName} accepted the card, but the sync after it failed: {sync.Problem}";
+
+        return RedirectToPage();
+    }
+
     public async Task<IActionResult> OnPostRemoveAsync(Guid account, CancellationToken cancellationToken)
     {
         var removed = await accounts.RemoveAsync(Identity.SubjectOf(User), account, cancellationToken);

@@ -16,6 +16,8 @@ public static class NotificationCategories
     public const string Test = "test";
     public const string DownloadFailed = "download-failed";
     public const string DownloadFiled = "download-filed";
+    public const string CardNeedsAttention = "card-needs-attention";
+    public const string CardSyncStalled = "card-sync-stalled";
 
     public static IReadOnlyList<NotificationCategory> All { get; } =
     [
@@ -31,6 +33,10 @@ public static class NotificationCategories
             "Something you have checked out is due back in a few days.", true),
         new("overdue", "Library loans", "Overdue",
             "Something you have checked out is past its due date.", true),
+        new(CardNeedsAttention, "Library cards", "Card needs attention",
+            "Bindery stopped checking a card — usually because the library refused its PIN — until you fix it.", true),
+        new(CardSyncStalled, "Library cards", "Card not syncing",
+            "Bindery hasn't been able to check a card for a day, so its holds and loans may be out of date.", true),
         new(DownloadFailed, "Downloads", "Download failed",
             "A download you started failed and will not be retried.", true),
         new(DownloadFiled, "Downloads", "Book filed",

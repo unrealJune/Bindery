@@ -215,6 +215,14 @@ the strictest about it: a library card is a person's.
   re-derive "collected" or "expired" in C#; change the F# and its tests.
 - **Never reconcile a failed or partial snapshot.** Disappearance is evidence only from a
   complete one; otherwise every missing hold reads as "closed" and the person gets mail.
+- **What a failed sync means is `Bindery.Core.Circulation.SyncHealth`** — retry when, stop
+  when, tell the person when. Don't re-derive it in C#. A stopped account (`NeedsAttention`)
+  is never sent to the library by anything until its owner acts: failed sign-ins lock cards.
+- **`auth_required` from a circulation plugin means the library rejected the credentials**
+  (protocol §3.8) — never an outage, a bot check, or a refused session. Reading anything else
+  as a wrong PIN is how cards got parked for weeks.
+- **Account secrets are sealed to their account** (`CirculationAccountStore`). Read and write
+  them only through the store; never `Protect` an account's secrets by hand.
 - **Plugins never send notifications.** They report state; the host decides. A new source of
   messages enqueues through `NotificationService.EnqueueAsync` and adds its categories to
   `NotificationCategories`. Message text is plain, and subjects are single-line — titles

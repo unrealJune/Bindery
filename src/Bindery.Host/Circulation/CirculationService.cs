@@ -118,6 +118,11 @@ public sealed class CirculationService(
             return new CirculationActionResult(false, "That library card is not available.");
         }
 
+        if (Blocked(account) is { } blocked)
+        {
+            return new CirculationActionResult(false, blocked);
+        }
+
         if (!string.IsNullOrEmpty(pickupLocationId)
             && CirculationAccountStore.PickupLocations(account).All(location => location.Id != pickupLocationId))
         {
@@ -126,8 +131,9 @@ public sealed class CirculationService(
 
         try
         {
+            accounts.TryToProtocol(account, out var protocolAccount);
             var reply = await client.PlaceHoldAsync(
-                descriptor.Entry, account.Owner, accounts.ToProtocol(account), itemId, pickupLocationId, cancellationToken);
+                descriptor.Entry, account.Owner, protocolAccount, itemId, pickupLocationId, cancellationToken);
 
             if (reply is CirculationCore.Reply<FSharpOption<CirculationCore.ObservedHold>>.Refused refused)
             {
@@ -169,10 +175,16 @@ public sealed class CirculationService(
             return new CirculationActionResult(false, "This library does not support that through Bindery.");
         }
 
+        if (Blocked(item.Account) is { } blocked)
+        {
+            return new CirculationActionResult(false, blocked);
+        }
+
         try
         {
+            accounts.TryToProtocol(item.Account, out var protocolAccount);
             var reply = await client.HoldOperationAsync(
-                descriptor.Entry, item.Account.Owner, accounts.ToProtocol(item.Account), item.ExternalId, operation, until, cancellationToken);
+                descriptor.Entry, item.Account.Owner, protocolAccount, item.ExternalId, operation, until, cancellationToken);
 
             if (reply is CirculationCore.Reply<FSharpOption<CirculationCore.ObservedHold>>.Refused refused)
             {
@@ -210,24 +222,47 @@ public sealed class CirculationService(
 
     /// <summary>
     /// Takes a snapshot of one account and reconciles it. A failed snapshot changes nothing
-    /// but the account's error: drawing conclusions from an incomplete picture is exactly
+    /// but the account's health: drawing conclusions from an incomplete picture is exactly
     /// what the protocol forbids.
     /// </summary>
+    /// <remarks>
+    /// What a failure means for the account — retry when, stop when, tell the person when — is
+    /// <see cref="CirculationCore.SyncHealthModule"/>, pure and tested in the core. An account
+    /// waiting for its owner is never synced here, whoever asks: every attempt with refused
+    /// credentials is a failed sign-in the library counts against the card.
+    /// </remarks>
     public async Task<SyncResult> SyncAsync(CirculationAccountEntity account, CancellationToken cancellationToken)
     {
-        var descriptor = accounts.Resolve(account.Plugin).Descriptor;
+        if (account.NeedsAttention)
+        {
+            return new SyncResult(false, account.LastError ?? CirculationMessages.SecretsUnreadable, 0);
+        }
+
+        var (descriptor, spec) = accounts.Resolve(account.Plugin);
         account.LastAttemptAt = DateTimeOffset.UtcNow;
 
         if (descriptor is null)
         {
-            return await FailSyncAsync(account, "The plugin for this card is not available right now.", false, cancellationToken);
+            return await FailSyncAsync(
+                account, CirculationCore.SyncFailure.Transient, "the plugin for this card is not available right now", cancellationToken);
+        }
+
+        if (spec is not null)
+        {
+            accounts.Reseal(account, spec);
+        }
+
+        if (!accounts.TryToProtocol(account, out var protocolAccount))
+        {
+            return await FailSyncAsync(
+                account, CirculationCore.SyncFailure.CredentialsUnavailable, "the stored credentials could not be decrypted", cancellationToken);
         }
 
         CirculationCore.Snapshot snapshot;
 
         try
         {
-            var reply = await client.SnapshotAsync(descriptor.Entry, account.Owner, accounts.ToProtocol(account), cancellationToken);
+            var reply = await client.SnapshotAsync(descriptor.Entry, account.Owner, protocolAccount, cancellationToken);
 
             switch (reply)
             {
@@ -236,15 +271,17 @@ public sealed class CirculationService(
                     break;
                 case CirculationCore.Reply<CirculationCore.Snapshot>.Refused refused:
                     return await FailSyncAsync(
-                        account, Explain(refused.Item), refused.Item.Code.IsAuthRequired, cancellationToken);
+                        account, CirculationCore.SyncFailureModule.ofError(refused.Item), refused.Item.Message, cancellationToken,
+                        refused.Item.Code.Wire);
                 default:
-                    return await FailSyncAsync(account, "Unrecognizable answer.", false, cancellationToken);
+                    return await FailSyncAsync(
+                        account, CirculationCore.SyncFailure.Persistent, "the plugin's answer could not be read", cancellationToken);
             }
         }
         catch (Exception ex) when (IsTransport(ex, cancellationToken))
         {
-            logger.LogWarning(ex, "snapshot of a {Plugin} account failed", account.Plugin);
-            return await FailSyncAsync(account, "The library did not answer.", false, cancellationToken);
+            logger.LogDebug(ex, "snapshot of a {Plugin} account failed in transport", account.Plugin);
+            return await FailSyncAsync(account, CirculationCore.SyncFailure.Transient, TransportProblem(ex), cancellationToken);
         }
 
         var rows = await db.CirculationItems
@@ -283,10 +320,17 @@ public sealed class CirculationService(
                 .Select(@event => (persisted, @event)));
         }
 
+        var recovered = account.ConsecutiveFailures;
+        Record(account, CirculationCore.SyncHealthModule.succeeded(_options.ToPolicy(), DateTimeOffset.UtcNow, Jitter()));
         account.LastSyncedAt = DateTimeOffset.UtcNow;
         account.LastError = null;
-        account.NeedsAttention = false;
+        account.StallNotifiedAt = null;
         await db.SaveChangesAsync(cancellationToken);
+
+        if (recovered > 0)
+        {
+            logger.LogInformation("a {Plugin} account synced again after {Failures} failed attempt(s)", account.Plugin, recovered);
+        }
 
         foreach (var (item, @event) in notices)
         {
@@ -429,24 +473,99 @@ public sealed class CirculationService(
 
     private async Task<SyncResult> FailSyncAsync(
         CirculationAccountEntity account,
-        string problem,
-        bool credentialsRefused,
-        CancellationToken cancellationToken)
+        CirculationCore.SyncFailure failure,
+        string detail,
+        CancellationToken cancellationToken,
+        string? code = null)
     {
+        var now = DateTimeOffset.UtcNow;
+        var policy = _options.ToPolicy();
+        var decision = CirculationCore.SyncHealthModule.failed(policy, now, Jitter(), HealthOf(account), failure);
+        var problem = CirculationMessages.SyncProblem(failure, decision, detail, _options);
+
+        Record(account, decision);
         account.LastError = Clip(problem, 500);
-        account.NeedsAttention |= credentialsRefused;
+
+        var stalled = !decision.Parked
+                      && account.StallNotifiedAt is null
+                      && CirculationCore.SyncHealthModule.stalled(policy, now, decision.Health);
+
+        if (stalled)
+        {
+            account.StallNotifiedAt = now;
+        }
+
         await db.SaveChangesAsync(cancellationToken);
+
+        // The plugin's own words and code, which the person-facing text only paraphrases.
+        logger.LogWarning(
+            "sync of {Plugin} account {Account} failed ({Failure}{Code}, {Failures} in a row): {Detail}; {Next}",
+            account.Plugin, account.Id, failure.Wire, code is null ? string.Empty : $" / {code}",
+            decision.Health.Failures, detail,
+            decision.NextAttempt.OrNullable() is { } next
+                ? $"next attempt in {(next - now).TotalMinutes:0} min"
+                : "stopped until its owner acts");
+
+        if (decision.Parked)
+        {
+            var message = CirculationMessages.ComposeAttention(account, options.Value);
+            await notifications.EnqueueAsync(
+                account.Owner, NotificationCategories.CardNeedsAttention, $"circulation:{account.Plugin}",
+                message.Subject, message.Body, cancellationToken);
+        }
+        else if (stalled)
+        {
+            var message = CirculationMessages.ComposeStalled(account, options.Value);
+            await notifications.EnqueueAsync(
+                account.Owner, NotificationCategories.CardSyncStalled, $"circulation:{account.Plugin}",
+                message.Subject, message.Body, cancellationToken);
+        }
+
         return new SyncResult(false, problem, 0);
     }
 
+    private static CirculationCore.SyncHealth HealthOf(CirculationAccountEntity account) =>
+        new(account.ConsecutiveFailures, account.CredentialRefusals, account.FailingSince.ToValueOption(), account.NeedsAttention);
+
+    private static void Record(CirculationAccountEntity account, CirculationCore.SyncDecision decision)
+    {
+        account.ConsecutiveFailures = decision.Health.Failures;
+        account.CredentialRefusals = decision.Health.Refusals;
+        account.FailingSince = decision.Health.FailingSince.OrNullable();
+        account.NeedsAttention = decision.Health.NeedsAttention;
+        account.NextAttemptAt = decision.NextAttempt.OrNullable();
+    }
+
+    /// <summary>In [-1, 1], to spread retries; see <c>SyncHealth.spread</c>.</summary>
+    private static double Jitter() => Random.Shared.NextDouble() * 2 - 1;
+
+    /// <summary>Why an action on this account cannot go to the library right now, or null.</summary>
+    private string? Blocked(CirculationAccountEntity account)
+    {
+        if (account.NeedsAttention)
+        {
+            return account.LastError ?? "This card needs attention on the Library cards page first.";
+        }
+
+        return accounts.TryToProtocol(account, out _) ? null : CirculationMessages.SecretsUnreadable;
+    }
+
+    private static string TransportProblem(Exception ex) => ex switch
+    {
+        OperationCanceledException => "the library did not answer in time",
+        PluginTransportException => "Bindery could not reach the library plugin",
+        _ => "the library did not answer"
+    };
+
     private static string Explain(Protocol.ProtocolError error) => error.Code switch
     {
-        _ when error.Code.IsAuthRequired => "The library no longer accepts this card's PIN. Re-enter it on the Library cards page.",
+        _ when error.Code.IsAuthRequired && !error.Retryable =>
+            "The library didn't accept this card's PIN. Check it on the Library cards page.",
         _ when error.Code.IsAlreadyHeld => "You already have a hold on this.",
         _ when error.Code.IsHoldLimit => "This card has reached the library's hold limit.",
         _ when error.Code.IsAccountBlocked => "The library has blocked this card — usually fines or an expired card.",
         _ when error.Code.IsNotHoldable => "The library does not take holds on this item.",
-        _ => error.Message
+        _ => CirculationMessages.Sentence(error.Message)
     };
 
     private static bool IsTransport(Exception ex, CancellationToken cancellationToken) =>

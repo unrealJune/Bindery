@@ -34,11 +34,19 @@ builder.Services.AddDbContext<BinderyDbContext>(db =>
     db.UseSqlite($"Data Source={Path.Combine(options.DataPath, "bindery.db")}"));
 
 // Keys on the data volume, not in memory: losing them means every stored plugin secret
-// becomes unrecoverable and every session is invalidated on restart.
-builder.Services
+// becomes unrecoverable and every session is invalidated on restart. With a key-protection
+// certificate (a Kubernetes Secret) they are sealed too, so the volume alone decrypts nothing.
+var keyDirectory = new DirectoryInfo(Path.Combine(options.DataPath, "keys"));
+var keyCertificate = KeyRingProtection.Load(options.KeyProtection);
+var keyRing = builder.Services
     .AddDataProtection()
-    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(options.DataPath, "keys")))
+    .PersistKeysToFileSystem(keyDirectory)
     .SetApplicationName("Bindery");
+
+if (keyCertificate is not null)
+{
+    keyRing.ProtectKeysWithCertificate(keyCertificate).UnprotectKeysWithAnyCertificate(keyCertificate);
+}
 
 // ---------------------------------------------------------------- plugins
 
@@ -184,6 +192,30 @@ app.MapGet("/readyz", async (BinderyDbContext db, CancellationToken ct) =>
 
 using (var scope = app.Services.CreateScope())
 {
+    if (keyCertificate is not null)
+    {
+        var sealedKeys = KeyRingProtection.SealExistingKeys(
+            keyDirectory, keyCertificate, "Bindery", app.Services.GetRequiredService<ILoggerFactory>());
+
+        if (sealedKeys > 0)
+        {
+            app.Logger.LogInformation("sealed {Count} data-protection key(s) that were stored unencrypted", sealedKeys);
+        }
+    }
+    else if (KeyRingProtection.HasSealedKeys(keyDirectory))
+    {
+        app.Logger.LogError(
+            "some data-protection keys are sealed with a key-protection certificate, but none is configured: stored " +
+            "library PINs and plugin passwords protected by them cannot be read. Mount the certificate again " +
+            "(Bindery:KeyProtection / the chart's bindery.keyProtection)");
+    }
+    else if (KeyRingProtection.HasUnsealedKeys(keyDirectory))
+    {
+        app.Logger.LogWarning(
+            "data-protection keys — which decrypt stored library PINs and plugin passwords — are stored unencrypted " +
+            "on the data volume; set Bindery:KeyProtection (the chart's bindery.keyProtection) to seal them");
+    }
+
     var db = scope.ServiceProvider.GetRequiredService<BinderyDbContext>();
     await db.Database.MigrateAsync();
     await BookSources.BackfillAsync(db, CancellationToken.None);
