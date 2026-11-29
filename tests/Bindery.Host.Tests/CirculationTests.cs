@@ -213,32 +213,290 @@ public sealed class CirculationTests(BinderyFixture fixture)
         }
     }
 
+    /// <summary>Card-health mail queued since a moment; every stub card shares one library name.</summary>
+    private static async Task<List<NotificationEntity>> CardMailSinceAsync(IServiceScope scope, DateTimeOffset since) =>
+        (await scope.ServiceProvider.GetRequiredService<BinderyDbContext>().Notifications.AsNoTracking()
+            .Where(n => n.Recipient == Owner
+                        && (n.Category == NotificationCategories.CardNeedsAttention || n.Category == NotificationCategories.CardSyncStalled))
+            .ToListAsync())
+        .Where(n => n.CreatedAt >= since)
+        .ToList();
+
+    private int SnapshotCalls() => fixture.Plugin.Calls.Count(call => call.Request.Contains("snapshot", StringComparison.Ordinal));
+
+    private static void ChangePinAtLibrary(IServiceScope scope, CirculationAccountEntity account)
+    {
+        // The library changes its mind about the PIN (the person changed it there). Written
+        // the way rows were before secrets were sealed to their account, which must still read.
+        var protector = scope.ServiceProvider
+            .GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>()
+            .CreateProtector("Bindery.CirculationAccounts.v1");
+        account.ProtectedSecrets = Microsoft.AspNetCore.DataProtection.DataProtectionCommonExtensions.Protect(protector, """{"pin":"9999"}""");
+    }
+
     [Fact]
-    public async Task A_refused_pin_pauses_syncing_until_it_is_re_entered()
+    public async Task One_refused_pin_is_confirmed_an_hour_later_before_syncing_stops()
     {
         using var scope = fixture.CreateScope();
         var card = NewCard();
         var account = await ConnectAsync(scope, card);
         var db = scope.ServiceProvider.GetRequiredService<BinderyDbContext>();
         var store = scope.ServiceProvider.GetRequiredService<CirculationAccountStore>();
+        var circulation = scope.ServiceProvider.GetRequiredService<CirculationService>();
+        var started = DateTimeOffset.UtcNow;
 
-        // The library changes its mind about the PIN (the person changed it there).
-        var protector = scope.ServiceProvider
-            .GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>()
-            .CreateProtector("Bindery.CirculationAccounts.v1");
-        account.ProtectedSecrets = Microsoft.AspNetCore.DataProtection.DataProtectionCommonExtensions.Protect(protector, """{"pin":"9999"}""");
+        ChangePinAtLibrary(scope, account);
         await db.SaveChangesAsync();
 
-        var result = await scope.ServiceProvider.GetRequiredService<CirculationService>().SyncAsync(account, CancellationToken.None);
+        var first = await circulation.SyncAsync(account, CancellationToken.None);
 
-        Assert.False(result.Succeeded);
+        // One refusal is not evidence: libraries refuse good PINs during outages.
+        Assert.False(first.Succeeded);
+        Assert.False(account.NeedsAttention);
+        Assert.Equal(1, account.CredentialRefusals);
+        Assert.Contains("try once more", account.LastError);
+        Assert.InRange(account.NextAttemptAt!.Value - DateTimeOffset.UtcNow, TimeSpan.FromMinutes(45), TimeSpan.FromMinutes(75));
+
+        var second = await circulation.SyncAsync(account, CancellationToken.None);
+
+        Assert.False(second.Succeeded);
         Assert.True(account.NeedsAttention);
+        Assert.Null(account.NextAttemptAt);
+        Assert.Contains("twice", account.LastError);
+
+        var told = Assert.Single(await CardMailSinceAsync(scope, started));
+        Assert.Equal(NotificationCategories.CardNeedsAttention, told.Category);
+        Assert.Contains(account.LibraryName, told.Subject);
+
+        // Parked means parked: nobody's "Sync now" spends another sign-in on a refused PIN.
+        var calls = SnapshotCalls();
+        var third = await circulation.SyncAsync(account, CancellationToken.None);
+        Assert.False(third.Succeeded);
+        Assert.Equal(calls, SnapshotCalls());
+        Assert.False((await circulation.PlaceHoldAsync(Owner, account.Id, "bib-1", null, CancellationToken.None)).Succeeded);
 
         var updated = await store.UpdateAsync(
             Owner, account.Id, new Dictionary<string, string?> { ["card"] = card, ["pin"] = StubPlugin.GoodPin }, CancellationToken.None);
 
         Assert.Null(updated.Problem);
         Assert.False(updated.Account!.NeedsAttention);
+        Assert.Equal(0, updated.Account.CredentialRefusals);
+        Assert.Null(updated.Account.LastError);
+        Assert.True((await circulation.SyncAsync(account, CancellationToken.None)).Succeeded);
+    }
+
+    [Fact]
+    public async Task The_background_sync_picks_accounts_by_their_next_attempt_and_skips_parked_ones()
+    {
+        using var scope = fixture.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BinderyDbContext>();
+        var now = DateTimeOffset.UtcNow;
+
+        var due = await ConnectAsync(scope, NewCard());
+        var backingOff = await ConnectAsync(scope, NewCard());
+        var parked = await ConnectAsync(scope, NewCard());
+        var legacy = await ConnectAsync(scope, NewCard());
+
+        due.NextAttemptAt = now.AddMinutes(-1);
+        backingOff.NextAttemptAt = now.AddHours(2);
+        parked.NeedsAttention = true;
+        parked.NextAttemptAt = null;
+        parked.LastAttemptAt = now.AddDays(-3);
+        legacy.NextAttemptAt = null;                 // a row from before next-attempt times
+        legacy.LastAttemptAt = now.AddHours(-1);
+        await db.SaveChangesAsync();
+
+        var settings = new Bindery.Host.Configuration.CirculationOptions { MaxPerSweep = 1000 };
+        var picked = (await CirculationSyncWorker.DueAsync(db, settings, now, CancellationToken.None))
+            .Select(account => account.Id).ToHashSet();
+
+        Assert.Contains(due.Id, picked);
+        Assert.Contains(legacy.Id, picked);
+        Assert.DoesNotContain(backingOff.Id, picked);
+        Assert.DoesNotContain(parked.Id, picked);
+    }
+
+    [Fact]
+    public async Task The_card_pages_say_why_a_card_is_stopped_or_retrying_and_never_show_the_card_number()
+    {
+        using var scope = fixture.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BinderyDbContext>();
+        var stoppedCard = NewCard();
+        var stopped = await ConnectAsync(scope, stoppedCard);
+        var retrying = await ConnectAsync(scope, NewCard());
+
+        stopped.NeedsAttention = true;
+        stopped.LastError = "The library refused this card's PIN twice in a row.";
+        retrying.LastError = "Couldn't check this card: The library returned HTTP 503.";
+        retrying.NextAttemptAt = DateTimeOffset.UtcNow.AddMinutes(20);
+        await db.SaveChangesAsync();
+
+        try
+        {
+            var cards = await fixture.Client.GetStringAsync("/library-cards");
+            Assert.Contains("refused this card&#x27;s PIN twice", cards);
+            Assert.Contains("Check the saved PIN again", cards);
+            Assert.Contains("HTTP 503", cards);
+            Assert.Contains("Next try", cards);
+            Assert.DoesNotContain(stoppedCard, cards);
+
+            var holds = await fixture.Client.GetStringAsync("/holds");
+            Assert.Contains("Fix this card", holds);
+            Assert.Contains("Next try", holds);
+        }
+        finally
+        {
+            // The pages list every card of the shared test owner; leave nothing alarming behind.
+            CirculationAccountStore.ResetHealth(stopped);
+            CirculationAccountStore.ResetHealth(retrying);
+            await db.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task A_parked_card_can_be_checked_again_with_its_saved_pin()
+    {
+        using var scope = fixture.CreateScope();
+        var account = await ConnectAsync(scope, NewCard());
+        var store = scope.ServiceProvider.GetRequiredService<CirculationAccountStore>();
+
+        // Parked by an outage that looked like a refusal; the saved PIN is in fact fine.
+        account.NeedsAttention = true;
+        account.CredentialRefusals = 2;
+        account.LastError = "The library refused this card's PIN twice in a row.";
+        await scope.ServiceProvider.GetRequiredService<BinderyDbContext>().SaveChangesAsync();
+
+        var result = await store.ReverifyAsync(Owner, account.Id, CancellationToken.None);
+
+        Assert.Null(result.Problem);
+        Assert.False(account.NeedsAttention);
+        Assert.Equal(0, account.CredentialRefusals);
+        Assert.Null(account.LastError);
+        Assert.NotNull(account.NextAttemptAt);
+    }
+
+    [Fact]
+    public async Task A_library_outage_backs_off_keeps_the_plugins_words_and_never_parks()
+    {
+        using var scope = fixture.CreateScope();
+        var account = await ConnectAsync(scope, NewCard());
+        var circulation = scope.ServiceProvider.GetRequiredService<CirculationService>();
+        var started = DateTimeOffset.UtcNow;
+
+        fixture.Plugin.FailSnapshots = true;
+
+        try
+        {
+            var delays = new List<TimeSpan>();
+
+            for (var i = 0; i < 3; i++)
+            {
+                await circulation.SyncAsync(account, CancellationToken.None);
+                delays.Add(account.NextAttemptAt!.Value - DateTimeOffset.UtcNow);
+            }
+
+            Assert.False(account.NeedsAttention);
+            Assert.Equal(3, account.ConsecutiveFailures);
+            Assert.Equal(0, account.CredentialRefusals);
+            Assert.NotNull(account.FailingSince);
+            // The library's (plugin's) own account of what went wrong, not a stock phrase.
+            Assert.Contains("did not finish loading", account.LastError);
+            // 10, 20, 40 minutes, give or take a fifth.
+            Assert.InRange(delays[0], TimeSpan.FromMinutes(7), TimeSpan.FromMinutes(13));
+            Assert.InRange(delays[2], TimeSpan.FromMinutes(31), TimeSpan.FromMinutes(49));
+            Assert.Empty(await CardMailSinceAsync(scope, started));
+        }
+        finally
+        {
+            fixture.Plugin.FailSnapshots = false;
+        }
+
+        Assert.True((await circulation.SyncAsync(account, CancellationToken.None)).Succeeded);
+        Assert.Equal(0, account.ConsecutiveFailures);
+        Assert.Null(account.FailingSince);
+        Assert.Null(account.LastError);
+    }
+
+    [Fact]
+    public async Task A_card_failing_for_a_day_is_reported_once()
+    {
+        using var scope = fixture.CreateScope();
+        var account = await ConnectAsync(scope, NewCard());
+        var circulation = scope.ServiceProvider.GetRequiredService<CirculationService>();
+
+        var started = DateTimeOffset.UtcNow;
+        account.ConsecutiveFailures = 6;
+        account.FailingSince = DateTimeOffset.UtcNow.AddHours(-25);
+        fixture.Plugin.FailSnapshots = true;
+
+        try
+        {
+            await circulation.SyncAsync(account, CancellationToken.None);
+            await circulation.SyncAsync(account, CancellationToken.None);
+        }
+        finally
+        {
+            fixture.Plugin.FailSnapshots = false;
+        }
+
+        var mail = Assert.Single(await CardMailSinceAsync(scope, started));
+        Assert.Equal(NotificationCategories.CardSyncStalled, mail.Category);
+        Assert.Contains(account.LibraryName, mail.Subject);
+        Assert.Contains("did not finish loading", mail.Body);
+        Assert.False(account.NeedsAttention);
+
+        // Recovering ends the episode, so the next long outage is reported again.
+        await circulation.SyncAsync(account, CancellationToken.None);
+        Assert.Null(account.StallNotifiedAt);
+    }
+
+    [Fact]
+    public async Task Secrets_are_sealed_to_their_own_account()
+    {
+        using var scope = fixture.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<CirculationAccountStore>();
+        var circulation = scope.ServiceProvider.GetRequiredService<CirculationService>();
+        var mine = await ConnectAsync(scope, NewCard());
+        var other = await ConnectAsync(scope, NewCard());
+
+        Assert.StartsWith(CirculationAccountStore.SealedPrefix, mine.ProtectedSecrets);
+        Assert.DoesNotContain(StubPlugin.GoodPin, mine.ProtectedSecrets);
+        Assert.True(store.TryToProtocol(mine, out _));
+
+        // A ciphertext moved to another row does not decrypt there: whoever can write the
+        // database still cannot borrow someone else's card by copying a column.
+        other.ProtectedSecrets = mine.ProtectedSecrets;
+        Assert.False(store.TryToProtocol(other, out _));
+
+        var calls = SnapshotCalls();
+        var result = await circulation.SyncAsync(other, CancellationToken.None);
+
+        // Unreadable credentials are never sent as missing ones, and never reach the library.
+        Assert.False(result.Succeeded);
+        Assert.True(other.NeedsAttention);
+        Assert.Equal(0, other.CredentialRefusals);
+        Assert.Equal(CirculationMessages.SecretsUnreadable, other.LastError);
+        Assert.Equal(calls, SnapshotCalls());
+    }
+
+    [Fact]
+    public async Task Rows_written_before_sealing_are_read_and_resealed_on_their_next_sync()
+    {
+        using var scope = fixture.CreateScope();
+        var account = await ConnectAsync(scope, NewCard());
+        var db = scope.ServiceProvider.GetRequiredService<BinderyDbContext>();
+
+        var protector = scope.ServiceProvider
+            .GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>()
+            .CreateProtector("Bindery.CirculationAccounts.v1");
+        account.ProtectedSecrets = Microsoft.AspNetCore.DataProtection.DataProtectionCommonExtensions.Protect(
+            protector, $$"""{"pin":"{{StubPlugin.GoodPin}}"}""");
+        await db.SaveChangesAsync();
+
+        var result = await scope.ServiceProvider.GetRequiredService<CirculationService>().SyncAsync(account, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.StartsWith(CirculationAccountStore.SealedPrefix, account.ProtectedSecrets);
     }
 
     [Fact]

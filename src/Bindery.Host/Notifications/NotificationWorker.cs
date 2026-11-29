@@ -129,6 +129,14 @@ public sealed class NotificationWorker(
 
         await db.SaveChangesAsync(cancellationToken);
         await PruneAsync(db, cancellationToken);
+
+        if (delivered > 0)
+        {
+            // Failures were always logged; without this a quiet log could mean "all sent" or
+            // "nothing tried", and the two need telling apart when someone says "I got no mail".
+            logger.LogInformation("delivered {Delivered} of {Due} due notification(s)", delivered, due.Count);
+        }
+
         return delivered;
     }
 

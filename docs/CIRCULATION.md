@@ -38,9 +38,19 @@ Every circulation call carries the owner as `X-Bindery-User` (a per-plugin pseud
 `X-Bindery-Role: member` — always member, because a library card confers no authority over
 the installation and most calls are a background sync with nobody present (protocol §2.3).
 
-Card numbers are stored as plain values because the UI shows the last four digits; PINs are
-`secret` fields, encrypted with Data Protection exactly like plugin settings, never logged,
-and never rendered back.
+Card numbers and PINs are both `secret` fields — together they are the credential — encrypted
+with Data Protection, never logged, and never rendered back; the card's last four digits come
+back from `verify` as its display name. Secrets are *sealed to their account*: the protection
+purpose includes the owner and the account id, so a ciphertext copied onto another row does
+not decrypt there. Rows written before sealing (no `v2:` prefix) are read as before and
+re-sealed on their next sync, and a field a plugin later declares secret is moved out of the
+plain JSON at the same moment.
+
+The Data Protection keys themselves live on the data volume, and are written in the clear
+unless the host has a key-protection certificate (`Bindery:KeyProtection`, the chart's
+`bindery.keyProtection.existingSecret`). With one, every key — including those written before
+it was configured, which are sealed in place on the next start — is encrypted with a
+certificate held in a Kubernetes Secret, so a copy of the volume alone decrypts nothing.
 
 ## 3. The lifecycle
 
@@ -103,6 +113,7 @@ What makes the subsystem shared across plugins is that its inputs are generic:
 | Source | Categories | Fires for |
 |---|---|---|
 | Circulation (every circulation plugin) | `hold-in-transit`, `hold-ready`, `pickup-reminder`, `hold-ended`, `due-reminder`, `overdue` | transitions in §3 and the two reminders below |
+| Circulation sync health | `card-needs-attention`, `card-sync-stalled` | a card that stopped syncing until its owner acts; a card that has failed to sync for a day (§5) |
 | Downloads (every downloader plugin) | `download-failed`, `download-filed` | a job that failed for good; a book filed by a job you started |
 
 Anything new — a future plugin kind, a library scan report — enqueues through the same
@@ -155,10 +166,35 @@ Bindery:
 ## 5. Sync cadence
 
 `CirculationSyncWorker` sweeps every `Circulation:SweepInterval` (5 minutes) and syncs each
-account whose last sync is older than `Circulation:SyncInterval` (30 minutes), at most
-`Circulation:MaxPerSweep` at a time. A person can always press **Sync now**. An account whose
-credentials are refused is marked as needing attention and skipped until they are re-entered,
-so a wrong PIN does not get a card locked by repeated attempts.
+account whose next attempt is due, at most `Circulation:MaxPerSweep` at a time. A person can
+always press **Sync now**.
+
+What a failed sync means is `Bindery.Core.Circulation.SyncHealth`, a pure function like
+`reconcile`. A failure is one of:
+
+| Failure | From | Then |
+|---|---|---|
+| credentials refused | `auth_required`, `retryable: false` | Try once more after `CredentialRetryDelay` (1 h); on the `RefusalsBeforeAttention`th refusal (2) since the last good sync, stop and tell the person (`card-needs-attention`). |
+| credentials unavailable | the host cannot decrypt them | Stop at once — nothing is sent to the library — and tell the person. |
+| throttled | `rate_limited` | Retry after `SlowRetryDelay` (1 h), doubling. |
+| persistent | any other non-retryable error | Retry after `SlowRetryDelay`, doubling. |
+| transient | anything retryable, a timeout, an unreachable plugin | Retry after `RetryDelay` (10 min), doubling. |
+
+Every delay is capped at `MaxRetryDelay` (6 h) and spread ±20% so cards that failed in one
+outage do not return in one burst; a success resets everything and schedules the next sync a
+`SyncInterval` later. A card still retrying after `StalledAfter` (24 h) is reported once per
+episode (`card-sync-stalled`), because until it gets through, a ready hold goes unnoticed.
+
+The care over refusals is deliberate. Repeated failed sign-ins are how a library locks a
+card, so a stopped account is never synced — not by the worker, not by **Sync now**, not by
+placing a hold — until the person re-enters the PIN or asks Bindery to **check the saved PIN
+again**. But one refusal is weak evidence: in Nov 2026 two cards sat stopped for 6 and 17 days
+because a library outage was read as a wrong PIN. Protocol §3.8 now reserves `auth_required`
+for the library rejecting the credentials, and the host waits for a second refusal an hour
+later before concluding anything.
+
+The person always sees the plugin's own account of the last failure, not a stock phrase, and
+the host logs it with the plugin's code.
 
 ## 6. Rebuildability
 

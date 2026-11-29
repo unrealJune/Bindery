@@ -348,3 +348,109 @@ let ``a ready digital hold reads as borrow, not pickup`` () =
 let ``every tracked state round-trips through its wire name`` () =
     for state in TrackedState.all do
         Assert.Equal(Some state, TrackedState.ofWire state.Wire)
+
+// ---------------------------------------------------------------- sync health
+
+let private policy = SyncPolicy.Default
+let private refused retryable = { Code = AuthRequired; Message = "the library did not accept that card number and PIN"; Retryable = retryable }
+
+let private failNTimes n failure =
+    let mutable health = SyncHealth.Healthy
+    let mutable decision = SyncHealth.succeeded policy now 0.0
+
+    for i in 1..n do
+        decision <- SyncHealth.failed policy (now.AddMinutes(float i)) 0.0 health failure
+        health <- decision.Health
+
+    decision
+
+[<Fact>]
+let ``only a sure auth_required is a refusal of the credentials`` () =
+    Assert.Equal(CredentialsRefused, SyncFailure.ofError (refused false))
+    Assert.Equal(Transient, SyncFailure.ofError (refused true))
+    Assert.Equal(Throttled, SyncFailure.ofError (ProtocolError.Of(RateLimited, "slow down")))
+    Assert.Equal(Transient, SyncFailure.ofError (ProtocolError.Of(NetworkError, "HTTP 503")))
+    Assert.Equal(Persistent, SyncFailure.ofError (ProtocolError.Of(ParseError, "the page changed")))
+    Assert.Equal(Persistent, SyncFailure.ofError (ProtocolError.Of(AccountBlocked, "fines")))
+
+[<Fact>]
+let ``one refusal is confirmed an hour later before anyone is asked`` () =
+    let first = SyncHealth.failed policy now 0.0 SyncHealth.Healthy CredentialsRefused
+
+    Assert.False first.Health.NeedsAttention
+    Assert.False first.Parked
+    Assert.Equal(Some(now.AddHours 1.0), first.NextAttempt)
+
+    let second = SyncHealth.failed policy (now.AddHours 1.0) 0.0 first.Health CredentialsRefused
+
+    Assert.True second.Health.NeedsAttention
+    Assert.True second.Parked
+    Assert.Equal(None, second.NextAttempt)
+    Assert.Equal(2, second.Health.Refusals)
+
+[<Fact>]
+let ``an outage between two refusals does not reset the count a library keeps`` () =
+    let refusedOnce = SyncHealth.failed policy now 0.0 SyncHealth.Healthy CredentialsRefused
+    let outage = SyncHealth.failed policy (now.AddHours 1.0) 0.0 refusedOnce.Health Transient
+    let refusedAgain = SyncHealth.failed policy (now.AddHours 2.0) 0.0 outage.Health CredentialsRefused
+
+    Assert.True refusedAgain.Parked
+
+[<Fact>]
+let ``unreadable credentials stop syncing at once, without asking the library`` () =
+    let decision = SyncHealth.failed policy now 0.0 SyncHealth.Healthy CredentialsUnavailable
+
+    Assert.True decision.Parked
+    Assert.Equal(0, decision.Health.Refusals)
+
+[<Fact>]
+let ``an already parked account is not parked again, so nobody is told twice`` () =
+    let parked = failNTimes 2 CredentialsRefused
+    let again = SyncHealth.failed policy (now.AddHours 3.0) 0.0 parked.Health CredentialsUnavailable
+
+    Assert.True parked.Parked
+    Assert.False again.Parked
+
+[<Fact>]
+let ``transient failures back off by doubling, capped`` () =
+    let delays =
+        [ 1..8 ]
+        |> List.map (fun n ->
+            let decision = failNTimes n Transient
+            decision.NextAttempt.Value - now.AddMinutes(float n))
+
+    Assert.Equal<TimeSpan list>(
+        [ 10.0; 20.0; 40.0; 80.0; 160.0; 320.0; 360.0; 360.0 ] |> List.map TimeSpan.FromMinutes,
+        delays
+    )
+
+[<Fact>]
+let ``throttling starts slower than an outage`` () =
+    let throttled = SyncHealth.failed policy now 0.0 SyncHealth.Healthy Throttled
+
+    Assert.Equal(Some(now.AddHours 1.0), throttled.NextAttempt)
+
+[<Fact>]
+let ``jitter spreads a retry by at most a fifth either way`` () =
+    let early = SyncHealth.failed policy now -5.0 SyncHealth.Healthy Transient
+    let late = SyncHealth.failed policy now 5.0 SyncHealth.Healthy Transient
+
+    Assert.Equal(Some(now.AddMinutes 8.0), early.NextAttempt)
+    Assert.Equal(Some(now.AddMinutes 12.0), late.NextAttempt)
+
+[<Fact>]
+let ``a success forgets every failure`` () =
+    let decision = SyncHealth.succeeded policy now 0.0
+
+    Assert.Equal(SyncHealth.Healthy, decision.Health)
+    Assert.Equal(Some(now.AddMinutes 30.0), decision.NextAttempt)
+
+[<Fact>]
+let ``an account failing for a day is stalled, measured from the first failure`` () =
+    let first = SyncHealth.failed policy now 0.0 SyncHealth.Healthy Transient
+    let later = SyncHealth.failed policy (now.AddHours 23.0) 0.0 first.Health Transient
+
+    Assert.Equal(Some now, later.Health.FailingSince)
+    Assert.False(SyncHealth.stalled policy (now.AddHours 23.0) later.Health)
+    Assert.True(SyncHealth.stalled policy (now.AddHours 24.0) later.Health)
+    Assert.False(SyncHealth.stalled policy (now.AddDays 2.0) SyncHealth.Healthy)

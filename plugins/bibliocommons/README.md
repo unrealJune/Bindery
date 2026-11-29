@@ -102,4 +102,11 @@ python -m unittest discover -s tests -t .     # stdlib only; no fastapi needed
 | `BINDERY_PLUGIN_TOKEN` | Shared bearer token (protocol §2.1). Unset means no auth — dev only. |
 | `BINDERY_PLUGIN_PORT` | Port. Default `8080`. |
 | `BIBLIOCOMMONS_LIBRARIES` | Extra presets for the account form, `slug=Name,…`. |
-| `BIBLIOCOMMONS_CALL_TIMEOUT` | Seconds per library call. Default `27`, under the host's 30. |
+| `BIBLIOCOMMONS_CALL_TIMEOUT` | Seconds per library call. Default `27`, under the host's 30. Work inside a call stops at this deadline, not just the wait for it. |
+| `BIBLIOCOMMONS_SESSION_TTL` | Seconds a signed-in session is reused. Default `21600` (6 h), or the library's cookie expiry if sooner. |
+
+`auth_required` is answered only when the library's sign-in form rejects the card and PIN
+(protocol §3.8). A firewall or bot check, an error page, or a refusal right after signing in
+is a retryable `network` error — the host retries those quietly, but stops syncing a card
+whose PIN is refused twice. Every call is logged with its library, outcome, and time taken;
+never the card number or PIN.

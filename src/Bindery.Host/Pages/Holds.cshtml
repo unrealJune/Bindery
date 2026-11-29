@@ -33,7 +33,11 @@ else
             <strong>@account.LibraryName:</strong> @account.LastError
             @if (account.NeedsAttention)
             {
-                <a asp-page="/LibraryCards">Re-enter your PIN ›</a>
+                <a asp-page="/LibraryCards">Fix this card ›</a>
+            }
+            else if (account.NextAttemptAt is { } next)
+            {
+                <span>Next try @next.ToLocalTime().ToString("ddd HH:mm").</span>
             }
         </p>
     }

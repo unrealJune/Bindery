@@ -467,14 +467,35 @@ public class CirculationAccountEntity
     /// <summary>When a sync was last attempted, successful or not.</summary>
     public DateTimeOffset? LastAttemptAt { get; set; }
 
+    /// <summary>What went wrong with the last sync, in words for the card's owner.</summary>
     [MaxLength(500)]
     public string? LastError { get; set; }
 
     /// <summary>
-    /// The library refused the credentials. Syncing stops until they are re-entered, so a
-    /// wrong PIN does not get a card locked by repeated attempts.
+    /// Syncing has stopped until the person acts: the library refused the credentials more
+    /// than once (<c>Circulation.SyncPolicy.RefusalsBeforeAttention</c>), or Bindery can no
+    /// longer decrypt them. Repeated failed sign-ins are how a library card gets locked.
     /// </summary>
     public bool NeedsAttention { get; set; }
+
+    /// <summary>Failed syncs in a row. Zero after any success.</summary>
+    public int ConsecutiveFailures { get; set; }
+
+    /// <summary>Times the library refused the credentials since the last success.</summary>
+    public int CredentialRefusals { get; set; }
+
+    /// <summary>When the current run of failures began. Null while healthy.</summary>
+    public DateTimeOffset? FailingSince { get; set; }
+
+    /// <summary>
+    /// When the background sync next looks at this account: the regular interval after a
+    /// success, a growing backoff after failures. Null means "go by LastAttemptAt", which is
+    /// what every account had before this was tracked.
+    /// </summary>
+    public DateTimeOffset? NextAttemptAt { get; set; }
+
+    /// <summary>When the person was told this account has stopped syncing; once per run.</summary>
+    public DateTimeOffset? StallNotifiedAt { get; set; }
 
     public List<CirculationItemEntity> Items { get; set; } = new();
 }

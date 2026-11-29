@@ -162,6 +162,20 @@ bindery:
     # request-body ceiling, so an ingress in front of Bindery needs its own body limit
     # raised to match or the upload is rejected before it ever reaches the pod.
     maxBytes: 268435456
+  # Seals the data-protection key ring — the keys that encrypt library-card PINs, plugin
+  # passwords, and sign-in cookies — with a certificate kept in a Kubernetes Secret instead of
+  # on the data volume. Without it those keys sit unencrypted next to the database they
+  # protect, so a copy of the volume (a backup, a snapshot) can read every stored PIN.
+  #
+  # The Secret is a standard TLS secret (tls.crt + tls.key); any self-signed RSA certificate
+  # works, and its expiry date is not checked:
+  #   openssl req -x509 -newkey rsa:3072 -nodes -days 36500 -subj /CN=bindery-key-protection \
+  #     -keyout tls.key -out tls.crt
+  #   kubectl -n bindery create secret tls bindery-key-protection --cert tls.crt --key tls.key
+  # Keep a copy somewhere safe: once set, losing it makes every stored secret unrecoverable.
+  # Existing keys are sealed in place on the next start; nothing needs re-entering.
+  keyProtection:
+    existingSecret: ""
   plugins:
     tokenSecret:
       existingSecret: ""
