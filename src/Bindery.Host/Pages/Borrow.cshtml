@@ -14,17 +14,26 @@
     <a class="button button-secondary" asp-page="/Holds"><span>Your holds</span></a>
 </header>
 
-<div asp-validation-summary="All" class="validation-summary" role="alert"></div>
+@*
+    Only when there is something to say: a valid "All" summary is a placeholder whose inline
+    style the CSP blocks, so rendering it unconditionally logs a violation on every search.
+*@
+@if (!ViewData.ModelState.IsValid)
+{
+    <div asp-validation-summary="All" class="validation-summary" role="alert"></div>
+}
 <form method="get" class="borrow-search" role="search">
     @*
         Medium first, as a fieldset of real radio buttons: it works with no JavaScript,
         a screen reader announces it as one choice, and it survives in the URL.
     *@
-    <fieldset class="medium-seg">
+    <fieldset class="medium-filter">
         <legend>Library copy type</legend>
-        <label><input type="radio" name="medium" value="any" checked="@(Model.Medium == "any")" /><span>All</span></label>
-        <label><input type="radio" name="medium" value="physical" checked="@(Model.Medium == "physical")" /><span>Physical</span></label>
-        <label><input type="radio" name="medium" value="digital" checked="@(Model.Medium == "digital")" /><span>Digital</span></label>
+        <div class="medium-seg">
+            <label><input type="radio" name="medium" value="any" checked="@(Model.Medium == "any")" /><span>All</span></label>
+            <label><input type="radio" name="medium" value="physical" checked="@(Model.Medium == "physical")" /><span>Physical</span></label>
+            <label><input type="radio" name="medium" value="digital" checked="@(Model.Medium == "digital")" /><span>Digital</span></label>
+        </div>
     </fieldset>
 
     <div class="borrow-search-row">
