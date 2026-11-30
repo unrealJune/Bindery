@@ -13,8 +13,9 @@ Verified end to end against live Seattle Public Library and King County Library 
 accounts (Nov 2026): sign-in, the
 account id (``_account_id``: it is *not* the user id, and is picked by the card's barcode), the opaque ``bc_access_token`` /
 ``session_id`` cookies accepted as ``X-Access-Token`` / ``X-Session-Id``, and the holds and
-checkouts listings. Not yet exercised live: loans (the test account had none) and the
-place / cancel / suspend writes.
+checkouts listings. The place-hold request matches the public BiblioCommons web client's
+``materialParams`` body (including ``branchId``); it has not yet been exercised live.
+Not yet exercised live: loans (the test account had none) and cancel / suspend writes.
 
 What is still *reconstructed* from how the BiblioCommons web app behaves, and isolated here so it
 can be corrected in one place against a real account:
@@ -490,15 +491,32 @@ def _loan(library: Library, entry: dict, bibs: Dict[str, dict]) -> dict:
 # ---------------------------------------------------------------- changing the account
 
 
+def _default_pickup_location(session: Session) -> str:
+    page = session.browser.request("GET", f"{session.library.catalog}/v2/holds", headers=HTML_HEADERS)
+    entry = _state_accounts(page.text).get(session.account_id)
+    if entry is None:
+        raise SiteError("parse", "the library did not describe this account's pickup settings")
+    settings = entry.get("singleClickHoldsSettings", {})
+    locations = entry.get("preferredLocations", [])
+    if not isinstance(settings, dict) or not isinstance(locations, list):
+        raise SiteError("parse", "the library's pickup settings have an unexpected shape")
+    branch = settings.get("branchId") if settings.get("enabled") else None
+    if branch is None or branch == "":
+        branch = locations[0] if locations else ""
+    if not isinstance(branch, str):
+        raise SiteError("parse", "the library's pickup branch was not a branch code")
+    return branch
+
+
 def place_hold(session: Session, item_id: str, pickup_location_id: Optional[str]) -> None:
+    branch = pickup_location_id or _default_pickup_location(session)
     body: dict = {
         "metadataId": item_id,
         "materialType": "PHYSICAL",
         "accountId": int(session.account_id) if session.account_id.isdigit() else session.account_id,
         "enableSingleClickHolds": False,
+        "materialParams": {"branchId": branch, "expiryDate": None, "errorMessageLocale": "en-US"},
     }
-    if pickup_location_id:
-        body["pickupLocation"] = pickup_location_id
     reply = session.browser.request(
         "POST", f"{session.library.gateway}/holds?locale=en-US", json_body=body, headers=session.headers(),
         ok=(200, 201, 400, 409, 422))
