@@ -123,6 +123,13 @@ public sealed class DownloadRunner(
                                  && requestedBy.StartsWith("plugin:", StringComparison.Ordinal)
                                  && requestedBy["plugin:".Length..] != manifest.Name;
 
+        // Protocol §3.9: when a person asks for an update of a supplemented book, "anything
+        // new at the source?" is not their question. They pressed Update because an advance
+        // chapter arrived; the primary's "no" would keep it out. Scheduled checks still ask.
+        var personAskedOfSupplemented = job.RequesterSubject is not null
+                                        && existing is not null
+                                        && SupplementsThatWouldRun(existing, manifest.Name, job.Url).Count > 0;
+
         var request = new Protocol.DownloadRequest(
             job.Id,
             job.Url,
@@ -133,7 +140,8 @@ public sealed class DownloadRunner(
                 // "Nothing new since X" is only a fair question when the book's files came
                 // from this very source. If they came from another one, the plugin must
                 // produce its own copy, or switching sources would never change the book.
-                known is not null && !hintedBySupplement && !SupplementsChanged(existing!, manifest.Name, job.Url)
+                known is not null && !hintedBySupplement && !personAskedOfSupplemented
+                && !SupplementsChanged(existing!, manifest.Name, job.Url)
                 && FilesCameFrom(existing!, known)
                     ? existing!.UpdatedAt.ToValueOption()
                     : Microsoft.FSharp.Core.FSharpOption<DateTimeOffset>.None,
@@ -513,6 +521,9 @@ public sealed class DownloadRunner(
                     config.ToFSharpMap(),
                     downloadOptions,
                     primary.Name,
+                    // Protocol §3.9 setup: how a supplement knows a book it was set up for,
+                    // whatever URL it is fetched from today. A brand-new book has none yet.
+                    (existing?.Id.ToString("D")).ToOption(),
                     new Protocol.SupplementBase(book.SuggestedName, book.Format, book.SizeBytes, book.Sha256),
                     metadata);
 
@@ -618,17 +629,21 @@ public sealed class DownloadRunner(
     /// </summary>
     private bool SupplementsChanged(BookEntity book, string primary, string url)
     {
+        var ran = book.Supplements.Where(row => row.AppliedAt is not null).Select(row => row.Plugin);
+        return !SupplementsThatWouldRun(book, primary, url).SetEquals(ran);
+    }
+
+    /// <summary>The supplements a fetch of this book from <paramref name="url"/> would run.</summary>
+    private HashSet<string> SupplementsThatWouldRun(BookEntity book, string primary, string url)
+    {
         var usable = registry.Usable.Where(candidate => candidate.Compiled is not null).ToList();
         var urls = new[] { url, book.SourceUrl }.Where(candidate => candidate is not null).Select(candidate => candidate!);
         var modes = book.Supplements.ToDictionary(row => row.Plugin, row => Routing.SupplementModeModule.ofWire(row.Mode));
 
-        var wouldRun = Routing.supplements(
+        return Routing.supplements(
                 usable.Select(candidate => candidate.Compiled!).ToFSharpList(), primary, urls.ToFSharpList(), modes.ToFSharpMap())
             .AsList()
             .ToHashSet(StringComparer.Ordinal);
-
-        var ran = book.Supplements.Where(row => row.AppliedAt is not null).Select(row => row.Plugin);
-        return !wouldRun.SetEquals(ran);
     }
 
     /// <summary>The staged file for the result's one primary artifact.</summary>

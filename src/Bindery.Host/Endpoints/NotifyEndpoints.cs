@@ -65,19 +65,34 @@ public static class NotifyEndpoints
                     statusCode: StatusCodes.Status401Unauthorized);
             }
 
-            if (string.IsNullOrWhiteSpace(request.SourceUrl))
+            var bookId = Guid.TryParse(request.Book, out var parsed) ? parsed : (Guid?)null;
+
+            if (string.IsNullOrWhiteSpace(request.SourceUrl) && bookId is null)
             {
-                return Results.BadRequest(new { error = new { code = "internal", message = "sourceUrl is required" } });
+                return Results.BadRequest(new { error = new { code = "internal", message = "sourceUrl or book is required" } });
             }
 
-            var book = await db.Books.FirstOrDefaultAsync(
-                candidate => candidate.SourcePlugin == plugin && candidate.SourceUrl == request.SourceUrl, ct);
+            // Protocol §3.9 setup: a supplement may name the book by the id it was set up
+            // with. Still only a book it supplements — set up for it, or applied to its files.
+            var book = bookId is { } id
+                ? await db.Books.FirstOrDefaultAsync(
+                    candidate => candidate.Id == id
+                                 && candidate.Supplements.Any(row => row.Plugin == plugin && row.Mode != "off"
+                                                                     && (row.AppliedAt != null || row.Mode == "on")),
+                    ct)
+                : null;
+
+            if (book is null && !string.IsNullOrWhiteSpace(request.SourceUrl))
+            {
+                book = await db.Books.FirstOrDefaultAsync(
+                    candidate => candidate.SourcePlugin == plugin && candidate.SourceUrl == request.SourceUrl, ct);
+            }
 
             // Protocol §3.9: a supplement may also speak for the books it supplemented — and
             // only those, so a supplement cannot drive refreshes of books it never touched.
             // It knows a book by whatever URL it was handed, so any of the book's sources
             // will do, not only the followed one.
-            if (book is null)
+            if (book is null && !string.IsNullOrWhiteSpace(request.SourceUrl))
             {
                 var normalized = WorkIdentity.normalizeUrl(request.SourceUrl);
 
@@ -143,7 +158,7 @@ public static class NotifyEndpoints
             : null;
     }
 
-    public sealed record NotifyRequest(string Plugin, string SourceUrl, string? Reason);
+    public sealed record NotifyRequest(string Plugin, string? SourceUrl, string? Reason, string? Book = null);
 
     public sealed record NotifyResponse(bool Accepted, string? Reason);
 }

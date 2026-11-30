@@ -133,6 +133,8 @@ exception is §3.7, which Bindery serves and the plugin calls.
 | `POST` | `/bindery/v1/circulation/holds/{holdId}/{operation}` | no — §3.8 |
 | `PUT` | `/bindery/v1/supplement/{jobId}/base` | no — see `capabilities.supplement` (§3.9) |
 | `POST` | `/bindery/v1/supplement` | no — §3.9 |
+| `POST` | `/bindery/v1/supplement/status` | no — see `supplement.setup` (§3.9) |
+| `POST` | `/bindery/v1/supplement/setup` | no — §3.9 |
 
 ### 3.1 `GET /healthz`
 
@@ -416,7 +418,7 @@ Content-Type: application/json
 
 {
   "plugin": "hedgerow",
-  "sourceUrl": "https://www.royalroad.com/fiction/140087",
+  "sourceUrl": "https://archiveofourown.org/works/123",
   "reason": "new-chapters"
 }
 ```
@@ -424,7 +426,8 @@ Content-Type: application/json
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `plugin` | string | yes | The notifying plugin's `name`. **MUST** match the token's plugin. |
-| `sourceUrl` | string | yes | Identifies the affected book, compared against `Book.sourceUrl`. **SHOULD** be the same normalized form the plugin returns in download metadata. |
+| `sourceUrl` | string | yes, unless `book` | Identifies the affected book, compared against `Book.sourceUrl`. **SHOULD** be the same normalized form the plugin returns in download metadata. |
+| `book` | string | no | A supplement's alternative (§3.9 Setup): the book's opaque id, as the host sent it. |
 | `reason` | string | no | Free-form, for logs. Not interpreted. |
 
 **Responses.** `202` accepted (an update was queued). `200` with `{"accepted": false,
@@ -717,6 +720,7 @@ like every other byte in this protocol.
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `supplement.matches` | string[] | no | Regexes, compiled and capped exactly like `matches` (§3.2), tested against the job's URL and the primary's `metadata.sourceUrl`. Empty means the plugin is applied only where a person turns it on. |
+| `supplement.setup` | bool | no | Default `false`. The plugin serves `POST /bindery/v1/supplement/status` and `/setup` (below): a book can be registered with it from the book page, and the host shows what it really holds instead of guessing from `matches`. |
 
 A supplement-only plugin **SHOULD** declare empty top-level `matches` and no `probe`, so it is
 never routed a download. It still serves the required endpoints; its `download` **SHOULD**
@@ -738,7 +742,9 @@ Supplements run only when the primary produced a file — after an `unchanged` t
 to hand them. So the host **MUST NOT** send `knownUpdated` (§3.4) when the supplements that
 would apply now differ from the ones that produced the book's current files: a mode just
 changed, or a supplement was installed or removed. Otherwise the change could never reach
-the files.
+the files. For the same reason the host **SHOULD NOT** send it for an update a person asked
+for when any supplement applies to the book: the primary cannot see what the supplement
+gained since, and "check now" that cannot pick up a new advance chapter is not a check.
 
 #### `PUT /bindery/v1/supplement/{jobId}/base`
 
@@ -761,6 +767,7 @@ host's bug: answer `409` before streaming, or stream an `error` result.
   "config": { /* the supplement's own config, as in §3.4 */ },
   "options": { "update": true, "knownSourceId": null, "knownUpdated": null, "formats": ["epub"] },
   "primary": "wpserial",
+  "book": "31c54244-57ae-4dbd-80a6-5985a11eae61",
   "base": { "filename": "Maidens of the Fall.epub", "format": "epub", "bytes": 912345, "sha256": "…" },
   "metadata": { /* the primary's result metadata, §3.4 */ }
 }
@@ -770,6 +777,7 @@ host's bug: answer `409` before streaming, or stream an `error` result.
 |---|---|
 | `url` | As in §3.4: the URL the job was for. |
 | `primary` | The primary plugin's `name`. Informational — a supplement **MUST NOT** behave differently per primary. |
+| `book` | The book's opaque id, when the book already exists (see Setup, below). Absent on a first download. |
 | `base` | Describes the uploaded file. `sha256` is the host's own hash of it. |
 | `metadata` | What the primary said the work is. `sourceUrl` and `sourceId` are how a supplement recognises a work it holds. |
 
@@ -785,8 +793,82 @@ result's meaning changes:
 
 Artifacts are fetched and released exactly as in §3.5 and §3.6.
 
+#### Setup — `POST /bindery/v1/supplement/status` and `/setup`
+
+Optional. Served when the manifest declares `supplement.setup: true`.
+
+`matches` says which books a supplement *might* add to. Only the plugin knows which ones it
+actually holds anything for — and a supplement that works with any downloader cannot expect
+a book's URLs to line up with whatever it was first told. These two endpoints let a person
+register a book with the supplement directly, from the book's own page, and let the host say
+truthfully what the supplement holds for it.
+
+**Books are named by id.** Every supplement request from a host that implements this —
+`supplement`, `status`, `setup` — carries `book`: an opaque, stable id for the book, unique
+within the installation. It survives the book's sources changing, and it is how a plugin
+**SHOULD** recognise a book it has been set up for, before trying URLs. It is not a person's
+identity and carries nothing about one.
+
+**`status`** — read-only, and **MUST** be cheap: no network I/O to third-party sites. The
+host calls it while rendering the book page, with a short timeout, and treats any failure as
+"could not ask".
+
+```jsonc
+// request
+{ "book": "31c54244-57ae-4dbd-80a6-5985a11eae61",
+  "urls": ["https://hungryshedgerow.net/table-of-contents/"],
+  "title": "Maidens of the Fall", "authors": ["Hedge"] }
+
+// response — 200 application/json
+{
+  "registered": false,
+  "work": null,
+  "candidates": [ { "id": "7", "title": "Maidens of the Fall", "detail": "14 chapters from Discord" } ],
+  "fields": [
+    { "key": "channel", "label": "Discord channel", "type": "select",
+      "options": [ { "value": "", "label": "None yet" }, { "value": "1122…", "label": "#maidens-advance" } ] }
+  ],
+  "values": {}
+}
+```
+
+| Field | Notes |
+|---|---|
+| `urls` | Every URL the book is known by: each source's, followed one first. |
+| `title`, `authors` | The book's metadata, for suggesting candidates — never for matching. |
+| `registered` | Whether the plugin would add to this book right now, by its id or its URLs. |
+| `work` | When `registered`: `{id, title, detail}` for what it holds. Null otherwise. |
+| `candidates` | When not `registered`: existing works the person might mean, at most 10. A plugin **MAY** rank them by title but **MUST NOT** treat a title as a match. |
+| `fields` | What setting the book up asks for, as §4 field descriptors. The host renders them; `secret` is not allowed here and **MUST** be ignored, and `scope` is meaningless. May be empty. |
+| `values` | The current value of each field for this book, when registered. |
+
+`id` is opaque, at most 128 characters. `title` and `detail` are plain text, single-line, at
+most 200 characters; the host escapes them.
+
+**`setup`** — registers the book, or changes its setup. It changes what the plugin adds to
+every person's copy of the book, so the host **MUST** call it only for an admin (§2.3), and
+the plugin **SHOULD** refuse it with `403` when `X-Bindery-Role` is not `admin`.
+
+```jsonc
+// request
+{ "book": "31c54244-…", "work": null, "urls": ["https://hungryshedgerow.net/table-of-contents/"],
+  "title": "Maidens of the Fall", "authors": ["Hedge"], "values": { "channel": "1122…" } }
+
+// response — 200 application/json
+{ "registered": true, "work": { "id": "12", "title": "Maidens of the Fall", "detail": "…" } }
+```
+
+`work` is a candidate's `id` to attach the book to that work, or `null` for a new work made
+for this book. An unknown `work` is `404`; values the plugin will not accept are `422` with
+a message saying why; anything that would take something from another work — a URL it
+already holds, say — **MUST** be refused (`409`) rather than moved behind someone's back.
+All with the §7 error envelope, whose `message` the host shows the admin. Repeating a setup
+is not an error. After a setup the host **SHOULD** queue an update of the book, without
+`knownUpdated`, and treat the supplement as `on` for it.
+
 **Change hints.** A supplement may declare `capabilities.notify` (§3.7). For a supplement,
-`sourceUrl` names the book by any of its sources' URLs rather than only the followed one, and
+`sourceUrl` names the book by any of its sources' URLs rather than only the followed one —
+or the hint carries `book`, the id from Setup, and the host finds the book by that — and
 the host **MAY** act on a book whose last filing that plugin supplemented, as well as on books
 it is the source plugin of. The update queued is an ordinary one, from the book's followed
 source — but because the hint is evidence of change the primary cannot see, the host **MUST
@@ -1042,8 +1124,9 @@ python tests/conformance/run.py --base-url http://localhost:8080 --token dev
 
 It checks: auth enforcement, manifest schema and constraints, probe behaviour, the NDJSON
 stream's shape and ordering, artifact retrieval and content types, cancellation idempotency,
-action schemas, supplements (§3.9: manifest, base upload, the stream, and that an unknown
-work is declined with `unchanged`), circulation (§3.8: manifest, request validation, and — given `--account` —
+action schemas, supplements (§3.9: manifest, base upload, the stream, that an unknown
+work is declined with `unchanged`, and — with `supplement.setup` — the status and setup
+shapes), circulation (§3.8: manifest, request validation, and — given `--account` —
 search, the medium filter, verify, and snapshot; placing a real hold is opt-in), and — for
 `fragment` plugins — that fragments are fragments, honour
 `X-Bindery-Base`, and carry no JavaScript. XSS vectors from `tests/conformance/vectors/`
@@ -1065,4 +1148,5 @@ not a framework, not a base image.
 | 1 (additive) | §3.8 pins down `auth_required` for circulation: only a refusal of the credentials by the library, never an outage, bot check, or refused session; `retryable: true` on it means "unsure" and is transient; a plugin re-establishes a dropped session itself; hosts bound refused sign-ins and tell the person. No version bump: a plugin that already used the code only for refused credentials is unchanged, and the host rules only make a host more patient. |
 | 1 (additive) | `ui.mode: "sandboxed"` added — a full document in an opaque-origin iframe, plugin JavaScript permitted, host communication via the `postMessage` bridge. `fragment` deprecated but unchanged. `iframe` becomes a deprecated alias for `sandboxed`. No version bump: unknown `ui.mode` values already degrade to `declarative`. |
 | 1 (additive) | Several people per installation (§2.3). New headers `X-Bindery-User` and `X-Bindery-Role`; config `scope` (§4.1); `access` on actions and `ui.nav` entries; `ui.adminPaths`. No version bump: every new member is optional with a default that reproduces the old behaviour — `scope` defaults to `install`, `access` to `member` — and an older plugin that ignores the headers still works, with all of its configuration shared as before. |
+| 1 (additive) | §3.9 setup: `supplement.setup`, `POST /bindery/v1/supplement/status` and `/setup`, and an opaque `book` id on supplement requests and §3.7 hints — a book is registered with a supplement from its own page, with fields the plugin declares, instead of by URLs happening to match. The host also stops sending `knownUpdated` for a person's update of a supplemented book. No version bump: every new member is optional, a host that ignores the flag falls back to pattern matching, and older plugins ignore `book` as an unknown member. |
 | 1 (additive) | `capabilities.supplement`, the manifest's `supplement` block, and §3.9 added — a plugin may add to a book another plugin downloaded (the base is uploaded to it, it returns a replacement or declines) instead of carrying its own downloader. Per-book `auto`/`on`/`off` modes are host state. §3.7 extended so a supplement may hint about books it supplements. No version bump: the capability defaults to `false`, a host that does not implement it never calls the new endpoints, and a supplement still serves every required endpoint. |

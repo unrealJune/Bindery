@@ -205,19 +205,19 @@ public sealed class SupplementTests(SupplementFixture fixture)
     }
 
     [Fact]
-    public async Task A_plain_refresh_with_nothing_new_leaves_a_supplemented_book_alone()
+    public async Task A_persons_refresh_of_a_supplemented_book_skips_known_updated()
     {
         Reset();
 
         var bookId = (await DownloadAsync(StubUrl(98))).BookId!.Value;
-        var hash = await EpubShaAsync(bookId);
 
         using var refresh = await fixture.Client.PostAsync($"/api/books/{bookId}/refresh", null);
         var job = await fixture.WaitForJobAsync((await refresh.Content.ReadFromJsonAsync<JsonElementJob>())!.Id);
 
-        // Same supplements as made the files, so asking the primary "anything new?" is fair.
-        Assert.Equal("unchanged", job.Status);
-        Assert.Equal(hash, await EpubShaAsync(bookId));
+        // Protocol §3.9: someone pressed Update because the supplement has news the primary
+        // cannot see. "Anything new since X?" would get "no" and keep it out.
+        Assert.Equal("succeeded", job.Status);
+        Assert.Null(fixture.Plugin.LastDownloadOptions?["knownUpdated"]);
     }
 
     [Fact]

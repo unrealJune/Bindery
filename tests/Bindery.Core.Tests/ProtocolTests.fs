@@ -458,6 +458,7 @@ let ``a supplement request carries the base and the primary's metadata`` () =
           Config = Map.ofList [ "discord_channels", "1" ]
           Options = { DownloadOptions.Default with Update = true }
           Primary = "wpserial"
+          Book = Some "31c54244-57ae-4dbd-80a6-5985a11eae61"
           Base =
             { Filename = "Maidens.epub"
               Format = "epub"
@@ -474,3 +475,85 @@ let ``a supplement request carries the base and the primary's metadata`` () =
     Assert.Equal(40, root.GetProperty("metadata").GetProperty("chapters").GetInt32())
     Assert.True(root.GetProperty("options").GetProperty("update").GetBoolean())
     Assert.Equal("1", root.GetProperty("config").GetProperty("discord_channels").GetString())
+    Assert.Equal("31c54244-57ae-4dbd-80a6-5985a11eae61", root.GetProperty("book").GetString())
+
+// ---------------------------------------------------------------- supplement setup (protocol 3.9)
+
+[<Fact>]
+let ``setup is opt-in on the supplement block`` () =
+    let parse json = (Manifest.parse json |> ok).Supplement.Value.Setup
+
+    Assert.True(parse """{"protocolVersion":1,"name":"p","version":"1","capabilities":{"supplement":true},"supplement":{"setup":true}}""")
+    Assert.False(parse """{"protocolVersion":1,"name":"p","version":"1","capabilities":{"supplement":true},"supplement":{"matches":[]}}""")
+    Assert.False(parse """{"protocolVersion":1,"name":"p","version":"1","capabilities":{"supplement":true}}""")
+
+[<Fact>]
+let ``a registered book names its work and its current values`` () =
+    let status =
+        Setup.parseStatus
+            """{"registered":true,"work":{"id":"7","title":"Maidens","detail":"14 chapters from Discord"},
+                "fields":[{"key":"channel","label":"Discord channel","type":"select","options":[{"value":"1","label":"#a"}]}],
+                "values":{"channel":"1"}}"""
+        |> ok
+
+    Assert.Equal(Some "7", status.Registered |> Option.map (fun w -> w.Id))
+    Assert.Equal(Some "14 chapters from Discord", status.Registered.Value.Detail)
+    Assert.Equal("channel", status.Fields.Head.Key)
+    Assert.Equal(Some "1", status.Values.TryFind "channel")
+
+[<Fact>]
+let ``registered without a work is not an answer`` () =
+    Assert.True((Setup.parseStatus """{"registered":true}""").IsError)
+    Assert.True((Setup.parseStatus """{"candidates":[]}""").IsError)
+
+[<Fact>]
+let ``secret setup fields are dropped because they would be rendered back`` () =
+    let status =
+        Setup.parseStatus
+            """{"registered":false,"fields":[{"key":"token","label":"Token","type":"secret"},{"key":"ok","label":"Ok","type":"string"}]}"""
+        |> ok
+
+    Assert.Equal<string list>([ "ok" ], status.Fields |> List.map (fun f -> f.Key))
+
+[<Fact>]
+let ``candidates are cleaned capped and deduplicated`` () =
+    let many = [ for i in 1..15 -> sprintf """{"id":"%d","title":"T%d"}""" i i ] |> String.concat ","
+    let json =
+        sprintf """{"registered":false,"candidates":[{"id":"a","title":"line one\nline\ttwo"},{"id":"a","title":"dupe"},{"title":"no id"},{"id":"%s"},%s]}"""
+            (String.replicate 129 "x") many
+
+    let status = Setup.parseStatus json |> ok
+    Assert.Equal(10, status.Candidates.Length)
+    Assert.Equal("line one line two", status.Candidates.Head.Title)
+    Assert.DoesNotContain(status.Candidates, fun c -> c.Title = "dupe" || c.Title = "no id")
+
+[<Fact>]
+let ``a candidate without a title is shown by its id`` () =
+    match (Setup.parseStatus """{"registered":false,"candidates":[{"id":"9"}]}""" |> ok).Candidates with
+    | [ only ] -> Assert.Equal("9", only.Title)
+    | other -> failwithf "unexpected %A" other
+
+[<Fact>]
+let ``setup replies and refusals are read strictly`` () =
+    Assert.Equal(Some "7", (Setup.parseSetup """{"registered":true,"work":{"id":"7","title":"M"}}""" |> ok) |> Option.map (fun w -> w.Id))
+    Assert.Equal(None, Setup.parseSetup """{"registered":true}""" |> ok)
+    Assert.True((Setup.parseSetup """{"registered":false}""").IsError)
+    Assert.Equal(Some "that URL belongs to Other", Setup.refusal """{"error":{"code":"internal","message":"that URL\nbelongs to Other"}}""")
+    Assert.Equal(None, Setup.refusal "not json")
+
+[<Fact>]
+let ``status and setup requests carry the book id`` () =
+    use status = System.Text.Json.JsonDocument.Parse(Request.supplementStatus "b-1" [ "https://a.invalid/"; "https://b.invalid/" ] "Maidens" [ "Hedge" ])
+    Assert.Equal("b-1", status.RootElement.GetProperty("book").GetString())
+    Assert.Equal(2, status.RootElement.GetProperty("urls").GetArrayLength())
+
+    let fresh =
+        { Book = "b-1"; Work = None; Urls = [ "https://a.invalid/" ]; Title = "M"; Authors = []
+          Values = Map.ofList [ "channel", "1" ] }
+
+    use created = System.Text.Json.JsonDocument.Parse(Request.supplementSetup fresh)
+    Assert.Equal(System.Text.Json.JsonValueKind.Null, created.RootElement.GetProperty("work").ValueKind)
+    Assert.Equal("1", created.RootElement.GetProperty("values").GetProperty("channel").GetString())
+
+    use attached = System.Text.Json.JsonDocument.Parse(Request.supplementSetup { fresh with Work = Some "7" })
+    Assert.Equal("7", attached.RootElement.GetProperty("work").GetString())

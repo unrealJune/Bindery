@@ -313,7 +313,11 @@ type CirculationSpec =
 
 /// Which books a supplement adds to (protocol 3.9). Patterns are tested against the job's URL
 /// and the primary's `sourceUrl`; empty means "only where a person turns it on".
-type SupplementSpec = { Matches: string list }
+type SupplementSpec =
+    { Matches: string list
+      /// Serves `supplement/status` and `/setup` (protocol 3.9): a book can be registered with
+      /// it directly, and the host can ask what it really holds instead of guessing from `Matches`.
+      Setup: bool }
 
 type Manifest =
     { ProtocolVersion: int
@@ -546,9 +550,39 @@ type SupplementRequest =
       Options: DownloadOptions
       /// The primary plugin's name. Informational only.
       Primary: string
+      /// The book's opaque id (protocol 3.9 setup), once the book exists.
+      Book: string option
       Base: SupplementBase
       /// What the primary said the work is.
       Metadata: BookMetadata }
+
+/// One of a supplement's works, as `status` and `setup` describe it (protocol 3.9). Plain,
+/// single-line text from the plugin; the host escapes it like any other.
+type SupplementWork =
+    { Id: string
+      Title: string
+      Detail: string option }
+
+/// What a supplement holds for a book, and what setting it up asks for (protocol 3.9 setup).
+type SupplementStatus =
+    { /// The work it adds to this book from, when the book is registered.
+      Registered: SupplementWork option
+      /// Works the person might mean, when it is not. Suggestions — never a match.
+      Candidates: SupplementWork list
+      /// Setup fields, §4 descriptors. Never secrets: these are rendered back.
+      Fields: ConfigField list
+      /// Current values of those fields for this book.
+      Values: Map<string, string> }
+
+/// What the host asks a supplement to do in `setup`.
+type SupplementSetup =
+    { Book: string
+      /// An existing work to attach the book to, or None for a new work made for it.
+      Work: string option
+      Urls: string list
+      Title: string
+      Authors: string list
+      Values: Map<string, string> }
 
 type ProbeResult =
     { Supported: bool
@@ -639,11 +673,12 @@ module internal Parse =
         if not caps.Supplement then
             None
         else
-            Some
-                { Matches =
-                    match Json.tryProp "supplement" element with
-                    | None -> []
-                    | Some block -> Json.strings "matches" block }
+            match Json.tryProp "supplement" element with
+            | None -> Some { Matches = []; Setup = false }
+            | Some block ->
+                Some
+                    { Matches = Json.strings "matches" block
+                      Setup = Json.boolOr false "setup" block }
 
     /// A UI path is only accepted if it is rooted and cannot climb out of the plugin's
     /// mount point. A bad one is dropped rather than corrected.
@@ -867,6 +902,79 @@ module Probe =
                         |> Option.defaultValue (if supported then 1.0 else 0.0)
                       Reason = Json.tryText "reason" element })
 
+/// Setup replies (protocol 3.9). Lenient like the rest: a malformed candidate or field is
+/// dropped and text is collapsed to one line and capped, so nothing a plugin sends can break
+/// the page — but a field typed `secret` is dropped outright, because these are rendered back.
+module Setup =
+    let private maxCandidates = 10
+
+    let private line (limit: int) (value: string) =
+        let collapsed = String.Join(" ", value.Split((null: char[]), StringSplitOptions.RemoveEmptyEntries))
+        if collapsed.Length > limit then collapsed.Substring(0, limit) else collapsed
+
+    let work (element: JsonElement) : SupplementWork option =
+        match Json.tryText "id" element with
+        | Some id when id.Length <= 128 ->
+            Some
+                { Id = id
+                  Title = Json.tryText "title" element |> Option.map (line 200) |> Option.defaultValue id
+                  Detail = Json.tryText "detail" element |> Option.map (line 200) |> Option.filter (fun d -> d <> "") }
+        | _ -> None
+
+    let private values (element: JsonElement) =
+        match Json.tryProp "values" element with
+        | Some block when block.ValueKind = JsonValueKind.Object ->
+            block.EnumerateObject()
+            |> Seq.choose (fun prop ->
+                match prop.Value.ValueKind with
+                | JsonValueKind.String -> Some(prop.Name, prop.Value.GetString())
+                | JsonValueKind.Number | JsonValueKind.True | JsonValueKind.False -> Some(prop.Name, prop.Value.GetRawText())
+                | _ -> None)
+            |> Map.ofSeq
+        | _ -> Map.empty
+
+    let parseStatus (text: string) : Result<SupplementStatus, string> =
+        Json.parse text
+        |> Result.bind (fun element ->
+            let fields =
+                Json.items "fields" element
+                |> List.choose Parse.field
+                |> List.filter (fun field -> not field.Type.IsSecret)
+
+            let status registered candidates =
+                { Registered = registered
+                  Candidates = candidates
+                  Fields = fields
+                  Values = values element }
+
+            match Json.tryBool "registered" element with
+            | None -> Error "status response is missing 'registered'"
+            | Some true ->
+                match Json.tryProp "work" element |> Option.bind work with
+                | Some found -> Ok(status (Some found) [])
+                | None -> Error "a registered book needs a 'work' with an 'id'"
+            | Some false ->
+                Json.items "candidates" element
+                |> List.choose work
+                |> List.distinctBy (fun candidate -> candidate.Id)
+                |> List.truncate maxCandidates
+                |> status None
+                |> Ok)
+
+    /// The work a successful `setup` names, when it says.
+    let parseSetup (text: string) : Result<SupplementWork option, string> =
+        Json.parse text
+        |> Result.bind (fun element ->
+            match Json.tryBool "registered" element with
+            | Some true -> Ok(Json.tryProp "work" element |> Option.bind work)
+            | _ -> Error "setup response did not say 'registered': true")
+
+    /// The plugin's own reason for refusing a setup, from the §7 envelope, when it gave one.
+    let refusal (text: string) : string option =
+        match Json.parse text with
+        | Ok element when (Json.tryProp "error" element).IsSome -> Some(line 300 (Parse.error element).Message)
+        | _ -> None
+
 module Action =
     let parse (text: string) : Result<ActionOutcome, string> =
         Json.parse text
@@ -966,6 +1074,7 @@ module Request =
             writer.WriteEndObject()
 
             writer.WriteString("primary", request.Primary)
+            Json.writeOptString writer "book" request.Book
 
             writer.WriteStartObject "base"
             writer.WriteString("filename", request.Base.Filename)
@@ -975,6 +1084,35 @@ module Request =
             writer.WriteEndObject()
 
             writeMetadata writer request.Metadata
+            writer.WriteEndObject())
+
+    let supplementStatus (book: string) (urls: string list) (title: string) (authors: string list) : string =
+        write (fun writer ->
+            writer.WriteStartObject()
+            writer.WriteString("book", book)
+            Json.writeStringArray writer "urls" urls
+            writer.WriteString("title", title)
+            Json.writeStringArray writer "authors" authors
+            writer.WriteEndObject())
+
+    let supplementSetup (setup: SupplementSetup) : string =
+        write (fun writer ->
+            writer.WriteStartObject()
+            writer.WriteString("book", setup.Book)
+
+            match setup.Work with
+            | Some work -> writer.WriteString("work", work)
+            | None -> writer.WriteNull "work"
+
+            Json.writeStringArray writer "urls" setup.Urls
+            writer.WriteString("title", setup.Title)
+            Json.writeStringArray writer "authors" setup.Authors
+            writer.WriteStartObject "values"
+
+            for KeyValue(key, value) in setup.Values do
+                writer.WriteString(key, value)
+
+            writer.WriteEndObject()
             writer.WriteEndObject())
 
     let probe (url: string) : string =
