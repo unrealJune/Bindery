@@ -17,7 +17,8 @@ public sealed class BookModel(
     BookSources bookSources,
     PluginRegistry registry,
     SourceLabels sources,
-    UpdateHealth updateHealth) : PageModel
+    UpdateHealth updateHealth,
+    SupplementSetup setup) : PageModel
 {
     public Domain.Book Book { get; private set; } = default!;
 
@@ -34,6 +35,19 @@ public sealed class BookModel(
 
     /// <summary>Supplement plugins (protocol §3.9) and what each does to this book.</summary>
     public IReadOnlyList<SupplementView> Supplements { get; private set; } = [];
+
+    /// <summary>
+    /// What each supplement that serves setup (protocol §3.9) said about this book, by plugin.
+    /// A supplement missing here does not serve setup; the page falls back to its patterns.
+    /// </summary>
+    public IReadOnlyDictionary<string, SupplementAnswer> Answers { get; private set; } =
+        new Dictionary<string, SupplementAnswer>();
+
+    /// <summary>Whether the viewer may set supplements up: it changes everyone's copy.</summary>
+    public bool CanSetUp => Identity.IsAdmin(User);
+
+    /// <summary>The source updates come from, if the book has one.</summary>
+    public SourceView? Followed => Sources.FirstOrDefault(source => source.Followed);
 
     /// <summary>The rest of this person's shelf, for merging one identity did not suggest.</summary>
     public IReadOnlyList<(Guid Id, string Title, string AuthorLine)> Shelf { get; private set; } = [];
@@ -65,6 +79,8 @@ public sealed class BookModel(
         Shelf = [.. (await bookSources.ShelfAsync(owner, cancellationToken)).Where(entry => entry.Id != id)];
         Downloaders = [.. registry.Usable.Where(plugin => !plugin.IsSupplementOnly).OrderBy(plugin => plugin.DisplayName, StringComparer.OrdinalIgnoreCase)];
         Supplements = await bookSources.SupplementsAsync(owner, id, cancellationToken);
+        Answers = await setup.AskAsync(
+            book, Sources, Supplements.Where(view => view.PluginUsable).Select(view => view.Plugin), Person.Of(User), cancellationToken);
         ScheduleNote = Describe(book, await updateHealth.ForBookAsync(id, cancellationToken));
 
         return Page();
@@ -83,7 +99,7 @@ public sealed class BookModel(
             ? $"Scheduled checks of {UpdatePolicy.sourceOf(book.SourcePlugin.OrDefault(""), book.SourceUrl.OrDefault("")).Host} are paused because several books from it failed in a row."
             : $"Scheduled checks are backing off after {status.Failures} failed {(status.Failures == 1 ? "check" : "checks")} in a row.";
 
-        return $"{why} Next try {next}. Check source still runs right away.";
+        return $"{why} Next try {next}. Update now still runs right away.";
     }
 
     /// <summary>
@@ -163,6 +179,45 @@ public sealed class BookModel(
             "off" => "Supplement turned off for this book. Fetching it again without it.",
             _ => "Supplement set to automatic. Fetching it again now."
         });
+    }
+
+    /// <summary>
+    /// Registers this book with a supplement (protocol §3.9 setup) — attached to one of its
+    /// works or a new one, with the fields it asked for — then updates the book. When the
+    /// admin also picked a different downloader for the base, the update is a fetch from it.
+    /// </summary>
+    public async Task<IActionResult> OnPostSetUpAsync(
+        Guid id,
+        string plugin,
+        string? work,
+        string? downloader,
+        CancellationToken cancellationToken)
+    {
+        if (!Identity.IsAdmin(User))
+        {
+            return Forbid();
+        }
+
+        var values = Request.Form
+            .Where(pair => pair.Key.StartsWith("field:", StringComparison.Ordinal))
+            .ToDictionary(pair => pair.Key["field:".Length..], pair => pair.Value.ToString(), StringComparer.Ordinal);
+
+        var problem = await setup.SetUpAsync(Person.Of(User), id, plugin ?? string.Empty, work, values, cancellationToken);
+
+        if (problem is not null)
+        {
+            TempData["Notice"] = problem;
+            return RedirectToPage(new { id });
+        }
+
+        var owner = Identity.SubjectOf(User);
+        var followed = (await bookSources.ListAsync(owner, id, cancellationToken)).FirstOrDefault(source => source.Followed);
+
+        var result = !string.IsNullOrWhiteSpace(downloader) && followed is not null && downloader != followed.Plugin
+            ? await downloads.EnqueueIntoBookAsync(id, followed.Url, downloader, follow: true, User.Identity?.Name, cancellationToken, owner)
+            : await downloads.EnqueueUpdateAsync(id, User.Identity?.Name, cancellationToken, owner);
+
+        return Queued(id, result, "Set up. Updating the book now.");
     }
 
     public async Task<IActionResult> OnPostRemoveSourceAsync(Guid id, int sourceId, CancellationToken cancellationToken)

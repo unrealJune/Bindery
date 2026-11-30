@@ -157,8 +157,9 @@ public sealed class SourceTests(MultiSourceFixture fixture)
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var html = await response.Content.ReadAsStringAsync();
-        Assert.Contains("Followed for updates", html, StringComparison.Ordinal);
-        Assert.Contains("Fetch this book from another URL", html, StringComparison.Ordinal);
+        Assert.Contains("id=\"built-from\"", html, StringComparison.Ordinal);
+        Assert.Contains("Followed", html, StringComparison.Ordinal);
+        Assert.Contains("Add a source", html, StringComparison.Ordinal);
         Assert.Contains("same title and author", html, StringComparison.Ordinal);
         Assert.Contains("Merge into this book", html, StringComparison.Ordinal);
     }
