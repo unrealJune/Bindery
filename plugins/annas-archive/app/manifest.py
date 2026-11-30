@@ -1,7 +1,7 @@
 import re
 
 NAME = "annas-archive"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MIRRORS = ("annas-archive.gd", "annas-archive.gl", "annas-archive.pk")
 # Old bookmarks can identify a record, but are never credential destinations.
 RECORD_HOSTS = (*MIRRORS, "annas-archive.org", "annas-archive.li", "annas-archive.se")
@@ -12,9 +12,10 @@ FORMATS = {"epub": "application/epub+zip", "pdf": "application/pdf"}
 
 MANIFEST = {
     "protocolVersion": 1, "name": NAME, "version": VERSION, "displayName": "Anna's Archive",
-    "description": "Search for EPUBs and PDFs and fetch a selected edition using your fast-download key.",
+    "description": ("Search for EPUBs and PDFs and fetch a selected edition, with its cover, "
+                    "using your fast-download key."),
     "homepage": f"https://{MIRRORS[0]}", "matches": [RECORD.pattern], "formats": list(FORMATS),
-    "capabilities": {"probe": True, "update": True, "metadata": True, "cancel": True},
+    "capabilities": {"probe": True, "update": True, "metadata": True, "cover": True, "cancel": True},
     "config": [
         {"key": "mirror", "label": "Archive mirror", "type": "select", "default": MIRRORS[0],
          "help": "Queries and account keys go only to this mirror, regardless of the pasted URL.",

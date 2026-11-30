@@ -21,6 +21,7 @@ BASE = "https://" + MIRRORS[0]
 KEY = "fictional-test-key"
 PDF = b"%PDF-1.4\n% Bindery test fixture\n%%EOF\n"
 MD5 = hashlib.md5(PDF).hexdigest()
+JPEG = b"\xff\xd8\xff\xe0 Bindery cover fixture"
 RECORD_URL = f"{BASE}/md5/{MD5}"
 SUITE = Path(__file__).resolve().parents[3] / "tests/conformance/run.py"
 
@@ -56,6 +57,18 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
           <div class="font-semibold text-sm">English [en] · PDF · 1MB · 1900</div>
         </div><a href="/md5/{MD5}">duplicate</a><a href="/md5/bad">bad</a>"""
         self.block_file = False
+        # Shaped like the members-only /db/aarecord_elasticsearch/ JSON, "///" comments included.
+        self.record_status = 200
+        self.record = {
+            "///id": ["File from the combined collections of Anna's Archive."],
+            "id": f"md5:{MD5}",
+            "file_unified_data": {"title_best": " Right Concentration ", "author_best": "Leigh Brasington; A. Reader",
+                                  "stripped_description_best": "A practical guide.",
+                                  "cover_url_best": "https://covers.example/broken.jpg"},
+            "additional": {"top_box": {"cover_url": "http://covers.example/c.jpg"}},
+        }
+        self.cover, self.cover_status = JPEG, 200
+        self.challenge = {}
         self.started, self.stopped = asyncio.Event(), asyncio.Event()
         upstream = web.Application()
         upstream.router.add_route("*", "/{path:.*}", self.respond)
@@ -64,7 +77,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(server.close)
 
         async def loopback(req, handler):
-            if req.url.host not in (MIRRORS[0], "cdn.example"):
+            if req.url.host not in (MIRRORS[0], "cdn.example", "covers.example"):
                 raise AssertionError(f"Unexpected destination {req.url.host}")
             self.requests.append((req.url.host, req.url.path, dict(req.url.query), dict(req.headers)))
             req.url = server.make_url(req.url.raw_path_qs)
@@ -81,6 +94,8 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.host.close)
 
     async def respond(self, req):
+        if make := self.challenge.get(req.path):
+            return make(req)
         if req.path == "/account/":
             self.assertEqual((await req.post()).get("key"), KEY)
             resp = web.Response(status=302)
@@ -89,6 +104,11 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         if req.path == "/search":
             self.assertEqual(req.query.getall("ext"), ["epub", "pdf"])
             return web.Response(text=self.html)
+        if req.path.startswith("/db/aarecord_elasticsearch/md5:"):
+            self.assertIn("aa_account_id2", req.headers.get("Cookie", ""))
+            return web.json_response(self.record, status=self.record_status)
+        if req.path == "/c.jpg":
+            return web.Response(body=self.cover, status=self.cover_status, content_type="image/jpeg")
         if req.path == "/dyn/api/fast_download.json":
             self.assertEqual(req.query.get("key"), KEY)
             return web.json_response(self.api_data, status=self.api_status)
@@ -109,7 +129,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         job_id = str(uuid.uuid4())
         resp = await self.host.post(API + "/download", json={
             "jobId": job_id, "url": url, "config": {"api_key": key}, "options": options})
-        events = [json.loads(line) for line in (await resp.text()).splitlines()]
+        events = self.events = [json.loads(line) for line in (await resp.text()).splitlines()]
         self.assertEqual([e["event"] for e in events].count("result"), 1)
         self.assertEqual(events[-1]["event"], "result")
         return job_id, events[-1]
@@ -124,19 +144,86 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r[1] for r in self.requests], ["/account/", "/search"])
         self.assertTrue((await (await self.host.post(API + "/probe", json={"url": item["url"]})).json())["supported"])
         job_id, result = await self.download(url=item["url"].replace(MIRRORS[0], "annas-archive.org"))
-        self.assertEqual(result["metadata"], {"title": "A & B", "sourceId": f"annas-archive:{MD5}", "sourceUrl": RECORD_URL})
-        self.assertEqual(result["artifacts"][0]["filename"], "A & B.pdf")
-        self.assertEqual(result["artifacts"][0]["sha256"], hashlib.sha256(PDF).hexdigest())
-        host, _, query, headers = self.requests[-1]
-        self.assertEqual((host, query), ("cdn.example", {"signature": "temporary"}))
-        self.assertNotIn("Cookie", headers)
-        self.assertNotIn("Authorization", headers)
-        path = f"{API}/artifacts/{job_id}/book"
-        self.assertEqual(await (await self.host.get(path)).read(), PDF)
-        self.assertEqual((await self.host.head(path)).content_type, "application/pdf")
+        self.assertEqual(result["metadata"], {
+            "title": "Right Concentration", "authors": ["Leigh Brasington", "A. Reader"],
+            "summary": "A practical guide.", "sourceId": f"annas-archive:{MD5}", "sourceUrl": RECORD_URL})
+        book, cover = result["artifacts"]
+        self.assertEqual(book["filename"], "A & B.pdf")
+        self.assertEqual(book["sha256"], hashlib.sha256(PDF).hexdigest())
+        self.assertEqual({k: cover[k] for k in ("id", "kind", "primary", "format", "contentType", "sha256")},
+                         {"id": "cover", "kind": "cover", "primary": False, "format": "jpg",
+                          "contentType": "image/jpeg", "sha256": hashlib.sha256(JPEG).hexdigest()})
+        _, _, query, headers = next(r for r in self.requests if r[0] == "cdn.example")
+        self.assertEqual(query, {"signature": "temporary"})
+        # Neither the CDN nor the third-party cover host sees the key or the account session.
+        _, cover_path, _, cover_headers = next(r for r in self.requests if r[0] == "covers.example")
+        self.assertEqual(cover_path, "/c.jpg")
+        for sent in (headers, cover_headers):
+            self.assertNotIn("Cookie", sent)
+            self.assertNotIn("Authorization", sent)
+        paths = {"book": (PDF, "application/pdf"), "cover": (JPEG, "image/jpeg")}
+        for artifact_id, (content, content_type) in paths.items():
+            path = f"{API}/artifacts/{job_id}/{artifact_id}"
+            self.assertEqual(await (await self.host.get(path)).read(), content)
+            self.assertEqual((await self.host.head(path)).content_type, content_type)
         self.assertEqual((await self.host.delete(f"{API}/jobs/{job_id}")).status, 204)
-        self.assertEqual((await self.host.get(path)).status, 404)
+        for artifact_id in paths:
+            self.assertEqual((await self.host.get(f"{API}/artifacts/{job_id}/{artifact_id}")).status, 404)
         self.assertEqual(list(self.plugin.root.iterdir()), [])
+
+    async def test_record_and_cover_are_best_effort(self):
+        def refuse():
+            self.record_status, self.record = 403, {"error": "Not a member."}
+
+        def not_an_image():
+            self.cover = b"<html>Not found</html>"
+
+        def missing_cover():
+            self.cover_status = 404
+
+        for name, breaks, title, skipped in (
+            ("record refused", refuse, "A & B", "title, authors, and cover"),
+            ("cover not an image", not_an_image, "Right Concentration", "cover"),
+            ("cover missing", missing_cover, "Right Concentration", "cover"),
+        ):
+            with self.subTest(name):
+                await self.asyncSetUp()
+                breaks()
+                with self.assertLogs("bindery.annas-archive", "WARNING") as logs:
+                    job_id, result = await self.download()
+                self.assertEqual((result["status"], result["metadata"]["title"]), ("ok", title))
+                self.assertEqual([a["id"] for a in result["artifacts"]], ["book"])
+                self.assertIn({"event": "log", "level": "warn", "message": f"Filed without the archive's {skipped}."},
+                              self.events)
+                self.assertNotIn(KEY, str(logs.output))
+                self.assertEqual((await self.host.delete(f"{API}/jobs/{job_id}")).status, 204)
+                self.assertEqual(list(self.plugin.root.iterdir()), [])
+
+    async def test_browser_check_is_a_retryable_challenge_not_a_key_problem(self):
+        def page(req):
+            return web.Response(status=403, content_type="text/html", text=(
+                "<title>DDoS-Guard</title><script src='/.well-known/ddos-guard/js-challenge/view.js'></script>"))
+
+        def check_redirect(req):
+            return web.Response(status=302, headers={"Location": req.path_qs + "&check=1"})
+
+        def refused(req):
+            return web.Response(status=403, text="Forbidden")
+
+        for path, make, code, status in (
+            ("/account/", page, "rate_limited", 403),
+            ("/search", check_redirect, "rate_limited", 302),
+            ("/account/", refused, "auth_required", 403),
+        ):
+            with self.subTest(path=path, code=code):
+                self.challenge = {path: make}
+                with self.assertLogs("bindery.annas-archive", "WARNING") as logs:
+                    resp = await self.host.post(API + "/actions/search", json={
+                        "input": {"q": "private query"}, "config": {"api_key": KEY}})
+                error = (await resp.json())["error"]
+                self.assertEqual((error["code"], error["retryable"]), (code, code == "rate_limited"))
+                self.assertEqual("browser check" in error["message"], code == "rate_limited")
+                self.assertEqual(logs.output, [f"WARNING:bindery.annas-archive:Search failed: {code} (HTTP {status})"])
 
     async def test_epub_type_comes_from_file_not_filename(self):
         buf = io.BytesIO()
@@ -144,7 +231,7 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             epub.writestr("mimetype", "application/epub+zip")
         self.file = buf.getvalue()
         _, result = await self.download(url=f"{BASE}/md5/{hashlib.md5(self.file).hexdigest()}")
-        artifact, = result["artifacts"]
+        artifact = result["artifacts"][0]
         self.assertEqual((artifact["filename"], artifact["contentType"]), ("A & B.epub", "application/epub+zip"))
 
     async def test_immutable_refresh_and_missing_key_do_not_spend_quota(self):
