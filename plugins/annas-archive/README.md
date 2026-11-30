@@ -29,6 +29,19 @@ reported as an error. The file's MD5 must match the record; Bindery also receive
 SHA-256 to verify artifact delivery. Since the record identifies immutable bytes,
 refreshing an already-filed copy does not spend quota again.
 
+Once the file is verified, the plugin signs in to the same mirror and reads the record's
+members-only JSON for its title, authors, description, and cover. The cover, up to 5 MiB,
+is fetched over HTTPS without your key or session and filed with the book, so it shows in
+OPDS feeds. This step is best effort: if the record or cover is unavailable, the book is
+still filed under its file name and the job log says what was skipped. Because a refresh
+of a filed record is `unchanged`, a copy filed before this existed only gains its cover
+when you file it again.
+
+The archive sometimes sends automated requests to a DDoS-Guard browser check. That is
+reported as a retryable rate-limit error rather than a key problem; try again shortly.
+Failures are logged with their error code and HTTP status, never with keys, search terms,
+or download links.
+
 ## Test
 
 From `plugins/annas-archive`, in a Python 3.12+ virtual environment:
