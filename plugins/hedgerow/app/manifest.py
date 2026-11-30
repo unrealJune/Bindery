@@ -7,7 +7,7 @@ fetches the serial through whichever plugin reads its site and hands the result 
 
 from __future__ import annotations
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 
 # Books Hedgerow adds to automatically: Royal Road fiction pages and the author's own mirror.
 # Anchored, www optional, and the domain must be followed by a path/query boundary so

@@ -11,6 +11,7 @@ holds: artifacts still travel to Bindery over HTTP, and nothing here is a shared
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -81,6 +82,19 @@ CREATE TABLE IF NOT EXISTS chapters (
     first_seen    REAL NOT NULL,
     UNIQUE(work_id, chapter_key)
 );
+
+-- Each Discord EPUB the bot read for a work, so the next supplement can say in the book's
+-- fetch log what arrived and what it added. `reported` is set once a supplement has.
+CREATE TABLE IF NOT EXISTS ingests (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    work_id    INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    filename   TEXT NOT NULL DEFAULT '',
+    discord_ts REAL,
+    received   REAL NOT NULL,
+    chapters   INTEGER NOT NULL DEFAULT 0,   -- chapters in the file
+    added      TEXT NOT NULL DEFAULT '[]',   -- JSON: titles of the chapters it added
+    reported   REAL
+);
 """
 
 
@@ -94,6 +108,17 @@ class Work:
     author: str
     # The URL Bindery files the book under — what a change hint has to name (protocol 3.7).
     bindery_url: Optional[str] = None
+
+
+@dataclass
+class Ingest:
+    id: int
+    work_id: int
+    filename: str
+    discord_ts: Optional[float]
+    received: float
+    chapters: int
+    added: list
 
 
 @dataclass
@@ -310,6 +335,39 @@ class Store:
             self._db.commit()
             return cur.rowcount > 0
 
+    # ------------------------------------------------------------ ingests
+
+    def record_ingest(self, *, work_id: int, filename: str, discord_ts: Optional[float],
+                      chapters: int, added: list) -> None:
+        """Note a Discord EPUB the bot read for a work, whether or not it added anything."""
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO ingests(work_id, filename, discord_ts, received, chapters, added) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                (work_id, filename or "", discord_ts, time.time(), chapters,
+                 json.dumps([str(t) for t in added], ensure_ascii=False)),
+            )
+            self._db.commit()
+
+    def unreported_ingests(self, work_id: int) -> list[Ingest]:
+        """The EPUBs no supplement has told Bindery about yet, oldest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM ingests WHERE work_id=? AND reported IS NULL ORDER BY received, id",
+                (work_id,),
+            ).fetchall()
+        return [Ingest(id=r["id"], work_id=r["work_id"], filename=r["filename"],
+                       discord_ts=r["discord_ts"], received=r["received"],
+                       chapters=r["chapters"], added=_json_list(r["added"])) for r in rows]
+
+    def mark_ingests_reported(self, ids: list[int]) -> None:
+        if not ids:
+            return
+        with self._lock:
+            self._db.executemany("UPDATE ingests SET reported=? WHERE id=?",
+                                 [(time.time(), i) for i in ids])
+            self._db.commit()
+
     # ------------------------------------------------------------ bindings
 
     def bind_channel(self, channel_id: str, work_id: int) -> None:
@@ -519,3 +577,11 @@ def _chapter(row: sqlite3.Row) -> Chapter:
         manual_order=row["manual_order"],
         first_seen=row["first_seen"],
     )
+
+
+def _json_list(raw: Optional[str]) -> list:
+    try:
+        value = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []

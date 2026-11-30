@@ -178,17 +178,20 @@ class BotManager:
                     continue
                 bound_id = work_id
 
-            self._ingest_epub(work_id, data, ts)
+            self._ingest_epub(work_id, data, ts, filename=str(getattr(attachment, "filename", "")))
 
-    def _ingest_epub(self, work_id: int, data: bytes, discord_ts: float) -> None:
+    def _ingest_epub(self, work_id: int, data: bytes, discord_ts: float, *, filename: str = "") -> None:
         tmp_dir = os.path.join(DATA_DIR, "incoming")
         os.makedirs(tmp_dir, exist_ok=True)
         added = 0
+        added_titles: List[str] = []
+        seen = 0
         with tempfile.NamedTemporaryFile(dir=tmp_dir, suffix=".epub", delete=False) as handle:
             handle.write(data)
             path = handle.name
         try:
             for chapter in epub.read_chapters(path):
+                seen += 1
                 arc, part = merge.parse_number(chapter.title)
                 if self._store.ingest_chapter(
                     work_id=work_id,
@@ -199,9 +202,14 @@ class BotManager:
                     arc=arc, part=part, discord_ts=discord_ts,
                 ):
                     added += 1
+                    added_titles.append(chapter.title)
         finally:
             with _suppress():
                 os.unlink(path)
+        # Kept for the book's fetch log: the next supplement says what arrived, even when it
+        # added nothing — "already had all three" answers "did the bot see my post?" too.
+        self._store.record_ingest(work_id=work_id, filename=filename, discord_ts=discord_ts or None,
+                                  chapters=seen, added=added_titles)
         if added:
             log.info("ingested %d new chapter(s) from a Discord EPUB into work %s", added, work_id)
             # The host cannot have known this arrived, so tell it (protocol 3.7). Debounced

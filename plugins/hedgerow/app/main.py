@@ -309,8 +309,12 @@ async def run_supplement(body: SupplementRequest, job, base: str, request: Reque
             yield _event({"event": "result", "status": "unchanged"})
             return
 
+        for ingest in result.ingests:
+            yield _event({"event": "log", "level": "info",
+                          "message": supplement.describe_ingest(ingest)})
         yield _event({"event": "log", "level": "info",
                       "message": f"{result.new_chapters} new chapter(s) from the base, "
+                                 f"{result.discord_chapters} from Discord, "
                                  f"{result.total_chapters} in the merged book"})
         artifact = jobs.add_artifact(
             job, "book", out_path,
@@ -320,6 +324,9 @@ async def run_supplement(body: SupplementRequest, job, base: str, request: Reque
             kind="book",
             primary=True,
         )
+        # Reported once the book is on its way back; a run that fails before here leaves them
+        # for the next one to say.
+        store.mark_ingests_reported([ingest.id for ingest in result.ingests])
         yield _event({"event": "progress", "percent": 100, "message": "done"})
         yield _event({"event": "result", "status": "ok",
                       "artifacts": [artifact.describe()],

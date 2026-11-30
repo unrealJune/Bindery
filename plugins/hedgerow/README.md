@@ -172,6 +172,22 @@ work stays under the header, so it is also how you find out why an automatic hin
 land. Bindery still decides: it rate-limits, and only refreshes a book Hedgerow has already
 supplemented, so a work Bindery has never filed with Hedgerow's chapters says so instead.
 
+### In the book's fetch log
+
+The bot reads EPUBs whenever the author posts, so nothing it does is part of a Bindery job.
+It keeps a note of each file instead — its name, when it was posted, and which chapters it
+added — and the next supplement run writes those notes into that job's log, once each:
+
+```
+hedgerow: Discord: Arc 6 advance.epub posted 2026-11-29 22:14 UTC added 2 chapter(s): 6.4 …; 6.5 …
+hedgerow: Discord: Arc 6 advance.epub posted 2026-11-29 22:20 UTC added nothing (all 2 chapter(s) were already held)
+hedgerow: 0 new chapter(s) from the base, 14 from Discord, 212 in the merged book
+```
+
+A file that added nothing is still listed, since "did the bot see my post?" is the question
+it answers. A run that fails before returning a book leaves its notes for the next one.
+EPUBs posted to a channel bound to no work belong to no book, and stay in Hedgerow's own log.
+
 ## The actions
 
 - **`search`** — Bindery's Search page includes ingested works; choosing one downloads it
