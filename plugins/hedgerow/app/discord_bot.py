@@ -32,8 +32,8 @@ log = logging.getLogger("bindery.hedgerow")
 SETTING_TOKEN = "discord_token"
 SETTING_CHANNELS = "discord_channels"
 
-# A URL posted in a watched channel binds it to that work: a Royal Road fiction, or a page on
-# the author's mirror. Matched in free text, so a URL inside a sentence still counts.
+# A URL posted in a watched channel binds it to that work: a page on the author's site.
+# Matched in free text, so a URL inside a sentence still counts.
 _WORK_URL = urls.IN_TEXT_RE
 
 
@@ -140,7 +140,7 @@ class BotManager:
         if self._channels and channel_id not in self._channels:
             return
 
-        # A posted work URL (Royal Road or the mirror) (re)binds this channel's current work.
+        # A posted work URL (re)binds this channel's current work.
         match = _WORK_URL.search(message.content or "")
         if match:
             # Keyed exactly as a handed-over book is matched (urls.normalize), so a bare
@@ -216,8 +216,9 @@ class BotManager:
             # and best-effort: if it never lands, the update schedule still gets there.
             work = self._store.get_work(work_id)
             url = notify.target_url(work)
-            if url and self._notifier is not None:
-                self._notifier.schedule(url, reason=f"{added} new chapter(s) from Discord")
+            book = work.bindery_book if work else None
+            if (url or book) and self._notifier is not None:
+                self._notifier.schedule(url, reason=f"{added} new chapter(s) from Discord", book=book)
 
     def _associate(self, channel_id: str, data: bytes) -> Optional[int]:
         """Bind a channel from an EPUB that names its own source. None if it names none."""
@@ -244,6 +245,19 @@ class BotManager:
         return work.id
 
     # ------------------------------------------------------------ introspection
+
+    def watched_channels(self) -> List[tuple]:
+        """The watched channels as (id, label) for a setup form: `#name` once Discord has told
+        the bot, else the bare id. Read from the client's cache, never fetched."""
+        found = []
+        for channel_id in sorted(self._channels):
+            label = channel_id
+            with _suppress():
+                cached = self._client.get_channel(int(channel_id)) if self._client is not None else None
+                if cached is not None and getattr(cached, "name", None):
+                    label = f"#{cached.name}"
+            found.append((channel_id, label))
+        return found
 
     def status(self) -> dict:
         return {

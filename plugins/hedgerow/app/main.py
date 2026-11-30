@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import merge, notify, supplement, ui, urls
+from . import merge, notify, setup, supplement, ui, urls
 from .discord_bot import BotManager, _split_channels
 from .jobs import JobStore
 from .manifest import ADMIN_ACTIONS, VERSION, build_manifest, is_admin_path
@@ -160,8 +160,22 @@ class SupplementRequest(BaseModel):
     config: Dict[str, Any] = Field(default_factory=dict)
     options: DownloadOptions = Field(default_factory=DownloadOptions)
     primary: str = ""
+    book: Optional[str] = None
     base: SupplementBase = Field(default_factory=SupplementBase)
     metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class StatusRequest(BaseModel):
+    book: str = ""
+    urls: List[str]
+    title: str = ""
+    authors: List[str] = Field(default_factory=list)
+
+
+class SetupRequest(StatusRequest):
+    book: str = Field(min_length=1)
+    work: Optional[str] = None
+    values: Dict[str, str] = Field(default_factory=dict)
 
 
 class ActionRequest(BaseModel):
@@ -243,6 +257,34 @@ async def supplement_book(body: SupplementRequest, request: Request) -> Response
     )
 
 
+@app.post("/bindery/v1/supplement/status", dependencies=[Depends(require_token)])
+async def supplement_status(body: StatusRequest) -> dict:
+    """Protocol §3.9 setup: what Hedgerow holds for a book, and what setting it up asks for.
+
+    Cheap by contract — the book page waits on it — so it reads the store and the bot's
+    cached channel names, and never talks to Discord.
+    """
+    request = setup.Request(book=body.book, urls=body.urls, title=body.title, authors=body.authors)
+    return setup.status(store, request, bot.watched_channels())
+
+
+@app.post("/bindery/v1/supplement/setup", dependencies=[Depends(require_token)])
+async def supplement_setup(body: SetupRequest, request: Request) -> Response:
+    """Protocol §3.9 setup: register a book. It changes every person's copy, so admins only."""
+    if not _is_admin(request):
+        return JSONResponse(status_code=403, content=error_body(
+            "auth_required", "only an admin can set a book up with Hedgerow"))
+    try:
+        answer = setup.setup(
+            store,
+            setup.Request(book=body.book, urls=body.urls, title=body.title, authors=body.authors),
+            body.work, body.values, bot.watched_channels())
+    except setup.SetupError as refused:
+        return JSONResponse(status_code=refused.status, content=error_body(refused.code, refused.message))
+    log.info("book set up for work %s", answer["work"]["id"])
+    return JSONResponse(content=answer, headers={"Cache-Control": "no-store"})
+
+
 @app.api_route("/bindery/v1/artifacts/{job_id}/{artifact_id}", methods=["GET", "HEAD"],
                dependencies=[Depends(require_token)])
 async def artifact(job_id: str, artifact_id: str):
@@ -275,8 +317,6 @@ async def run_action(action: str, body: ActionRequest, request: Request) -> dict
                 "error": {"code": "internal", "message": "only an admin can run this action",
                           "retryable": False}}
     await _apply_bot_config(body.config)
-    if action == "link":
-        return _link(body)
     if action == "forget":
         return _forget(body)
     raise HTTPException(status_code=404, detail=f"no action named {action!r}")
@@ -297,15 +337,14 @@ async def run_supplement(body: SupplementRequest, job, base: str, request: Reque
         # The merge is synchronous SQLite and zip work; off the event loop so the bot and the
         # UI stay responsive while a long serial is rebuilt.
         result = await asyncio.to_thread(
-            supplement.apply, store, base, out_path, url=body.url, metadata=body.metadata)
+            supplement.apply, store, base, out_path, url=body.url, metadata=body.metadata, book=body.book)
 
         if await request.is_disconnected():
             raise asyncio.CancelledError()
 
         if result is None:
             yield _event({"event": "log", "level": "info",
-                          "message": "not a work Hedgerow tracks — bind a Discord channel to it, "
-                                     "or link its URL to a work with the 'link' action"})
+                          "message": "not set up for this book — set Hedgerow up from the book's page"})
             yield _event({"event": "result", "status": "unchanged"})
             return
 
@@ -362,31 +401,6 @@ def _search(query: str) -> dict:
                 "url": url,
             })
     return {"status": "ok", "output": {"kind": "list", "items": items}}
-
-
-def _link(body: ActionRequest) -> dict:
-    """Tie a further URL to a tracked work, so a book fetched from it is supplemented.
-
-    The manual half of recognising a work. Hedgerow matches a handed-over book by URL alone,
-    so a serial bound in Discord by its Royal Road URL and fetched from the author's mirror
-    is two strangers until someone says they are one. A URL already naming another work is
-    refused rather than moved: that would merge two works' chapters behind someone's back.
-    """
-    work_url = str(body.input.get("work") or "").strip()
-    alias = str(body.input.get("url") or "").strip()
-    if not work_url or not alias:
-        return _action_error("not_found", "both the tracked work's URL and the URL to link are required")
-    work = store.find_work_by_urls([work_url])
-    if work is None:
-        return _action_error("not_found", "no tracked work has that URL — bind it in Discord first")
-    owner = store.find_work_by_urls([alias])
-    if owner is not None and owner.id != work.id:
-        return _action_error("internal", f"that URL already belongs to '{owner.title}'; forget one of them first")
-    added = store.add_urls(work.id, [alias])
-    title = work.title or f"Work {work.id}"
-    message = (f"Linked {urls.normalize(alias)} to '{title}'. Download it, or refresh the book, to "
-               "merge the Discord chapters in." if added else f"That URL already names '{title}'.")
-    return {"status": "ok", "output": {"kind": "message", "level": "info", "message": message}}
 
 
 def _action_error(code: str, message: str) -> dict:
@@ -474,8 +488,6 @@ async def ui_post(path: str, request: Request) -> Response:
         store.set_pin(int(payload["work"]), int(payload["chapter"]),
                       None if number is None else float(number))
         return _json({"ok": True})
-    if route == "api/refresh":
-        return _json(await _refresh(int(payload["work"])))
     if route == "api/reset":
         store.clear_overrides(int(payload["work"]))
         return _json({"ok": True})
@@ -488,39 +500,12 @@ async def ui_post(path: str, request: Request) -> Response:
     raise HTTPException(status_code=404, detail="no such UI route")
 
 
-async def _refresh(work_id: int) -> dict:
-    """Ask Bindery to update the book this work supplements, now (protocol 3.7).
-
-    The same hint the bot sends when a Discord EPUB lands, minus the debounce, for when that
-    one never arrived or Bindery turned it down. Bindery still decides: it rate-limits, and
-    it only refreshes a book Hedgerow has already supplemented. Its answer goes back to the
-    person verbatim, because "why didn't my chapter show up" is exactly what they're asking.
-    """
-    work = store.get_work(work_id)
-    if work is None:
-        return {"ok": False, "message": "no such work"}
-    outcome = await asyncio.to_thread(
-        notifier.send_now, notify.target_url(work), "update requested from Hedgerow")
-    return {"ok": outcome.accepted, "message": outcome.message}
-
-
-def _last_notify(work) -> Optional[dict]:
-    outcome = notifier.last(notify.target_url(work) or "")
-    if outcome is None:
-        return None
-    return {"accepted": outcome.accepted, "message": outcome.message, "at": outcome.at}
-
-
 def _ui_state(is_admin: bool) -> dict:
     works = [{
         "id": w.id, "title": w.title, "author": w.author,
         "source_url": w.source_url, "hedgerow_url": w.hedgerow_url,
         "bindery_url": w.bindery_url, "urls": store.work_urls(w.id),
         "chapters": len(store.list_chapters(w.id)),
-        # Whether Bindery has filed this work with Hedgerow's chapters yet: until it has,
-        # it knows no book to refresh and an update request is turned down.
-        "filed": bool(w.bindery_url),
-        "lastNotify": _last_notify(w),
     } for w in store.list_works()]
     if not is_admin:
         # The bot and its channels are the admin's configuration, not the reader's business.

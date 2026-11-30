@@ -108,6 +108,9 @@ class Work:
     author: str
     # The URL Bindery files the book under — what a change hint has to name (protocol 3.7).
     bindery_url: Optional[str] = None
+    # The Bindery book this work was set up for (protocol 3.9 setup), by its opaque id. How a
+    # handed-over book is recognised first, whatever URL it was fetched from.
+    bindery_book: Optional[str] = None
 
 
 @dataclass
@@ -157,6 +160,8 @@ class Store:
             columns = {row["name"] for row in self._db.execute("PRAGMA table_info(works)")}
             if "bindery_url" not in columns:
                 self._db.execute("ALTER TABLE works ADD COLUMN bindery_url TEXT")
+            if "bindery_book" not in columns:
+                self._db.execute("ALTER TABLE works ADD COLUMN bindery_book TEXT")
             self._db.commit()
 
     # ------------------------------------------------------------ settings
@@ -250,7 +255,7 @@ class Store:
         return _work(row) if row else None
 
     def find_work_by_urls(self, candidates: Iterable[Optional[str]]) -> Optional[Work]:
-        """The work any of these URLs names — its Royal Road key, its mirror URL, or an alias.
+        """The work any of these URLs names — its mirror URL, a legacy key, or an alias.
 
         Compared normalized on both sides, so a stored mirror URL with a trailing slash and a
         handed-over one without are the same work. A title is never consulted: two serials can
@@ -274,18 +279,55 @@ class Store:
                     return _work(row)
         return None
 
+    def find_work_by_book(self, book: Optional[str]) -> Optional[Work]:
+        """The work a Bindery book was set up for, by the book's id (protocol 3.9 setup)."""
+        if not book:
+            return None
+        with self._lock:
+            row = self._db.execute("SELECT * FROM works WHERE bindery_book=?", (book,)).fetchone()
+        return _work(row) if row else None
+
+    def set_work_book(self, work_id: int, book: str) -> None:
+        """Set a work up for a Bindery book. A book is set up for one work: any other lets go.
+
+        That is the book's own setup being changed by the admin who opened its page, not one
+        work taking from another — the chapters stay with the work that ingested them.
+        """
+        with self._lock:
+            self._db.execute("UPDATE works SET bindery_book=NULL WHERE bindery_book=? AND id<>?",
+                             (book, work_id))
+            self._db.execute("UPDATE works SET bindery_book=? WHERE id=?", (book, work_id))
+            self._db.commit()
+
+    def create_work(self, *, title: str, author: str = "") -> Work:
+        """A new, empty work with no URL: one set up straight from a Bindery book."""
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO works(source_url, hedgerow_url, source_id, title, author, created) "
+                "VALUES(NULL, NULL, NULL, ?, ?, ?)",
+                ((title or "Untitled").strip() or "Untitled", (author or "").strip(), time.time()),
+            )
+            self._db.commit()
+            work_id = cur.lastrowid
+        return self.get_work(int(work_id))  # type: ignore[return-value]
+
+    def channels_of(self, work_id: int) -> list[str]:
+        """The channels feeding a work, oldest binding first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT channel_id FROM channel_bindings WHERE work_id=? ORDER BY bound_at",
+                (work_id,)).fetchall()
+        return [r["channel_id"] for r in rows]
+
     def work_for_url(self, url: str) -> Work:
         """The work a posted or claimed URL names, created if new.
 
-        A Royal Road URL keys by its fiction id, a mirror URL by itself; anything else is an
-        alias of nothing yet, so it becomes a work of its own.
+        A mirror URL keys by itself; anything else is an alias of nothing yet, so it becomes a
+        work of its own.
         """
         existing = self.find_work_by_urls([url])
         if existing:
             return existing
-        rr = urls_module.royalroad_key(url)
-        if rr:
-            return self.get_or_create_work(source_url=rr)
         if urls_module.is_hedgerow(url):
             return self.get_or_create_work(hedgerow_url=urls_module.normalize(url))
         work = self.get_or_create_work(hedgerow_url=None)
@@ -296,11 +338,14 @@ class Store:
         """Record further URLs for a work. Returns the ones that were new.
 
         A URL already naming a *different* work is left with it — moving it would silently
-        merge two works' chapters, which is what `link` exists to make a person decide.
+        merge two works' chapters. That includes a work's own source and mirror columns, not
+        only the alias table: a mirror URL a channel was bound by is that work's.
         """
+        keys = [key for key in urls_module.all_normalized(candidates)
+                if (owner := self.find_work_by_urls([key])) is None or owner.id == work_id]
         added = []
         with self._lock:
-            for key in urls_module.all_normalized(candidates):
+            for key in keys:
                 cur = self._db.execute(
                     "INSERT INTO work_urls(url, work_id) VALUES(?, ?) ON CONFLICT(url) DO NOTHING",
                     (key, work_id))
@@ -559,6 +604,7 @@ def _work(row: sqlite3.Row) -> Work:
         title=row["title"],
         author=row["author"],
         bindery_url=row["bindery_url"] if "bindery_url" in row.keys() else None,
+        bindery_book=row["bindery_book"] if "bindery_book" in row.keys() else None,
     )
 
 

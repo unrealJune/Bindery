@@ -93,12 +93,17 @@ class Notifier:
 
     # ------------------------------------------------------------ sending
 
-    def schedule(self, source_url: str, reason: str = "new-chapters") -> None:
-        """Queue a notification, collapsing repeats for the same source."""
-        if not source_url or not self.configured():
+    def schedule(self, source_url: Optional[str], reason: str = "new-chapters", *, book: Optional[str] = None) -> None:
+        """Queue a notification, collapsing repeats for the same book or source.
+
+        `book` is the id a setup gave (protocol 3.9): Bindery finds the book by it whatever
+        URL it is fetched from, so it is sent whenever it is known.
+        """
+        key = book or source_url
+        if not key or not self.configured():
             return
 
-        existing = self._pending.get(source_url)
+        existing = self._pending.get(key)
         if existing is not None and not existing.done():
             return  # a call for this source is already pending; it will cover this arrival
 
@@ -107,38 +112,39 @@ class Notifier:
         except RuntimeError:
             return  # no loop: nothing to schedule onto, and this is never worth raising for
 
-        self._pending[source_url] = loop.create_task(
-            self._after_debounce(source_url, reason), name="hedgerow-notify")
+        self._pending[key] = loop.create_task(
+            self._after_debounce(key, source_url, reason, book), name="hedgerow-notify")
 
-    async def _after_debounce(self, source_url: str, reason: str) -> None:
+    async def _after_debounce(self, key: str, source_url: Optional[str], reason: str,
+                              book: Optional[str] = None) -> None:
         try:
             await asyncio.sleep(DEBOUNCE_SECONDS)
-            await asyncio.to_thread(self._post, source_url, reason)
+            await asyncio.to_thread(self.send_now, source_url, reason, book)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             log.info("change notification not delivered (%s); the host's schedule will catch it",
                      type(exc).__name__)
-            self._record(source_url, Outcome(False, f"could not reach Bindery ({type(exc).__name__})"))
+            self._record(key, Outcome(False, f"could not reach Bindery ({type(exc).__name__})"))
         finally:
-            self._pending.pop(source_url, None)
+            self._pending.pop(key, None)
 
-    def send_now(self, source_url: str, reason: str) -> Outcome:
-        """Ask for an update right away, and say what Bindery answered.
+    def send_now(self, source_url: Optional[str], reason: str, book: Optional[str] = None) -> Outcome:
+        """Deliver a hint now and say what Bindery answered. Never raises.
 
-        The person-driven twin of `schedule`: someone pressed a button, so there is nothing
-        to debounce, and the answer is worth showing them — it is the only window onto why
-        an automatic hint did or did not land. Synchronous; run it off the event loop.
+        The debounced path ends here, and the answer is remembered (`last`) and logged — it is
+        the only window onto why a hint did or did not land. Synchronous; run it off the loop.
         """
-        if not source_url:
-            return Outcome(False, "this work has no URL Bindery could know it by")
+        key = book or source_url
+        if not key:
+            return Outcome(False, "this work has no book id or URL Bindery could know it by")
         if not self.configured():
             return Outcome(False, "Bindery has not told Hedgerow where to send updates yet — "
                                   "it does on its next request to the plugin")
         try:
-            return self._post(source_url, reason)
+            return self._post(source_url, reason, book)
         except Exception as exc:
-            return self._record(source_url, Outcome(False, f"could not reach Bindery ({type(exc).__name__})"))
+            return self._record(key, Outcome(False, f"could not reach Bindery ({type(exc).__name__})"))
 
     def last(self, source_url: str) -> Optional[Outcome]:
         """What Bindery said the last time it was told about this source, if this process knows."""
@@ -148,18 +154,18 @@ class Notifier:
         self._last[source_url] = outcome
         return outcome
 
-    def _post(self, source_url: str, reason: str) -> Outcome:
+    def _post(self, source_url: Optional[str], reason: str, book: Optional[str] = None) -> Outcome:
         url = self._store.get_setting(SETTING_NOTIFY_URL)
         token = self._store.get_setting(SETTING_NOTIFY_TOKEN)
 
         if not url or not token:
             return Outcome(False, "no notification endpoint is known")
 
-        body = json.dumps({
-            "plugin": "hedgerow",
-            "sourceUrl": source_url,
-            "reason": reason,
-        }).encode("utf-8")
+        payload = {"plugin": "hedgerow", "sourceUrl": source_url, "reason": reason}
+        if book:
+            payload["book"] = book
+        body = json.dumps(payload).encode("utf-8")
+        source_url = book or source_url or ""
 
         request = urllib.request.Request(url, data=body, method="POST")
         request.add_header("Content-Type", "application/json")

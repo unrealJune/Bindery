@@ -1,12 +1,13 @@
 """Adding Discord's advance chapters to a book another plugin fetched (protocol §3.9).
 
 Hedgerow is a supplement, not a downloader. Bindery routes the serial to whichever plugin
-reads its site — the WordPress serials plugin for hungryshedgerow.net, FanFicFare for Royal
-Road when Royal Road lets it in — and hands that plugin's EPUB here. This module is what
+reads its site — the WordPress serials plugin for hungryshedgerow.net, or any other — and
+hands that plugin's EPUB here. This module is what
 happens next, and it is the same merge Hedgerow always did; only where the base comes from
 changed:
 
-1. Find the work the base belongs to, by URL and never by title.
+1. Find the work the base belongs to: by the book id it was set up for, else by URL, and
+   never by title.
 2. Ingest the base's chapters with first-seen precedence, so an advance copy that arrived
    first keeps its place and the site's later copy of the same chapter is dropped.
 3. Reconcile everything held for the work into one order and write the book.
@@ -39,15 +40,16 @@ class Result:
     discord_chapters: int = 0
 
 
-def apply(store: Store, base_path: str, out_path: str, *, url: str, metadata: dict) -> Optional[Result]:
+def apply(store: Store, base_path: str, out_path: str, *, url: str, metadata: dict,
+          book: Optional[str] = None) -> Optional[Result]:
     """Merge the base at `base_path` into its work and write the book to `out_path`.
 
     None when the base names no work Hedgerow tracks — the protocol's `unchanged`: Bindery
-    files the base as it is. A work is recognised by the job's URL, the primary's
-    `sourceUrl`, or any URL linked to it (`link` action, or a previous supplement).
+    files the base as it is. A work is recognised by the book id it was set up for (protocol
+    3.9 setup), else by the job's URL, the primary's `sourceUrl`, or any URL it has learned.
     """
     source_url = (metadata.get("sourceUrl") or "").strip() or None
-    work = store.find_work_by_urls([url, source_url])
+    work = store.find_work_by_book(book) or store.find_work_by_urls([url, source_url])
     if work is None:
         return None
 
