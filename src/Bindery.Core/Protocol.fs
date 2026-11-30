@@ -621,10 +621,12 @@ module internal Parse =
                   Options =
                     Json.items "options" element
                     |> List.choose (fun option ->
-                        Json.tryText "value" option
+                        // An empty value is a real choice — "None" — so it is read as a
+                        // string, not as text that blank would make absent.
+                        Json.tryString "value" option
                         |> Option.map (fun value ->
                             { Value = value
-                              Label = Json.stringOr value "label" option }))
+                              Label = Json.stringOr (if value = "" then "None" else value) "label" option }))
                   Min = Json.tryInt "min" element
                   Max = Json.tryInt "max" element
                   Pattern = Json.tryText "pattern" element

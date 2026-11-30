@@ -32,12 +32,15 @@ class FakeBindery(BaseHTTPRequestHandler):
     status = 202
     body = {"accepted": True}
     seen: list = []
+    # Answers to give in order before falling back to status/body: (status, body) pairs.
+    script: list = []
 
     def do_POST(self):  # noqa: N802 — http.server's naming
         length = int(self.headers.get("content-length") or 0)
         FakeBindery.seen.append((self.headers.get("authorization"), json.loads(self.rfile.read(length))))
-        payload = json.dumps(FakeBindery.body).encode()
-        self.send_response(FakeBindery.status)
+        status, body = FakeBindery.script.pop(0) if FakeBindery.script else (FakeBindery.status, FakeBindery.body)
+        payload = json.dumps(body).encode()
+        self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(payload)))
         self.end_headers()
@@ -63,6 +66,7 @@ class NotifyTests(unittest.TestCase):
         self.store = Store(os.path.join(self.tmp.name, "hedgerow.db"))
         self.notifier = notify.Notifier(self.store)
         FakeBindery.seen = []
+        FakeBindery.script = []
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -94,6 +98,43 @@ class NotifyTests(unittest.TestCase):
 
         self.assertFalse(outcome.accepted)
         self.assertEqual("no filed book has that source", outcome.message)
+
+    def test_a_decline_for_timing_says_when_to_come_back(self):
+        FakeBindery.status, FakeBindery.body = 200, {"accepted": False, "reason": "an update for this book just ran",
+                                                     "retryAfter": 42}
+        self.notifier.remember(self.url, "tok")
+
+        outcome = self.notifier.send_now(RR, "test", book="b-1")
+
+        self.assertFalse(outcome.accepted)
+        self.assertEqual(42, outcome.retry_after)
+        self.assertEqual("b-1", FakeBindery.seen[0][1]["book"])
+
+    def test_a_final_decline_has_no_retry(self):
+        FakeBindery.status, FakeBindery.body = 200, {"accepted": False, "reason": "already queued"}
+        self.notifier.remember(self.url, "tok")
+        self.assertIsNone(self.notifier.send_now(RR, "test").retry_after)
+
+    def test_a_scheduled_hint_is_sent_again_until_bindery_takes_it(self):
+        import asyncio
+
+        FakeBindery.script = [(200, {"accepted": False, "reason": "running", "retryAfter": 1}),
+                              (202, {"accepted": True})]
+        self.notifier.remember(self.url, "tok")
+        original = notify.DEBOUNCE_SECONDS
+        notify.DEBOUNCE_SECONDS = 0
+
+        async def run():
+            self.notifier.schedule(RR, "new chapters", book="b-1")
+            await asyncio.gather(*self.notifier._pending.values())
+
+        try:
+            asyncio.run(run())
+        finally:
+            notify.DEBOUNCE_SECONDS = original
+
+        self.assertEqual(2, len(FakeBindery.seen))
+        self.assertTrue(self.notifier.last("b-1").accepted)
 
     def test_a_stale_token_is_explained(self):
         FakeBindery.status, FakeBindery.body = 401, {"error": {"code": "auth_required"}}

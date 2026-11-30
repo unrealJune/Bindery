@@ -174,9 +174,12 @@ Hedgerow's, not the site's. The endpoint and its
 token are read from the `X-Bindery-Notify*` headers on requests Bindery makes and persisted,
 because the bot is not serving a request when a file arrives.
 
-It is debounced — a forwarded batch is one call — and entirely best-effort. Bindery's own
-update schedule is the backstop, so a hint that never lands costs latency, never
-correctness. That is why nothing here retries.
+It is debounced — a forwarded batch is one call, 20 seconds after the last file — and
+best-effort. If Bindery declines it only for timing (an update of the book is running, or
+one ran in the last minute) it answers with `retryAfter`, and Hedgerow sends the same hint
+again then, up to six times. So a chapter posted to Discord is normally in the book within
+a minute or two, even when it lands mid-update. Bindery's update schedule stays the backstop
+for a hint that never arrives at all.
 
 **Update now** on the book's page does the same without waiting: a person's update of a
 supplemented book always asks for a full copy, so a new advance chapter lands even when the

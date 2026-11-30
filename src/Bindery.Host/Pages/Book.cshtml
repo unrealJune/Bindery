@@ -290,30 +290,13 @@
 
                 @if (answer is { Problem: null } && Model.CanSetUp && !off)
                 {
-                    @if (!registered && answer.Candidates.Count > 0)
-                    {
-                        var suggestion = answer.Candidates[0];
-                        <form class="suggest" method="post" asp-page-handler="SetUp" asp-route-id="@book.Id">
-                            <input type="hidden" name="plugin" value="@supplement.Plugin" />
-                            <input type="hidden" name="work" value="@suggestion.Id" />
-                            <div>
-                                <strong>@suggestion.Title?</strong>
-                                @if (suggestion.Detail.HasValue())
-                                {
-                                    <small>@suggestion.Detail.Value</small>
-                                }
-                            </div>
-                            <button class="button button-primary" type="submit"><span>Use this</span></button>
-                        </form>
-                    }
-
                     <details class="setup-disclosure">
                         <summary class="button @(registered ? "button-secondary" : "button-primary")"><span>@(registered ? "Edit setup" : $"Set up {supplement.PluginLabel}")</span></summary>
                         <form class="setup-panel" method="post" asp-page-handler="SetUp" asp-route-id="@book.Id">
                             <input type="hidden" name="plugin" value="@supplement.Plugin" />
 
-                            <fieldset class="setup-step">
-                                <legend class="num">1</legend>
+                            <div class="setup-step">
+                                <span class="num" aria-hidden="true">1</span>
                                 <div>
                                     <h4>Work</h4>
                                     @if (registered)
@@ -336,28 +319,26 @@
                                         <span>New work</span>
                                     </label>
                                 </div>
-                            </fieldset>
+                            </div>
 
                             @if (answer.Fields.Count > 0)
                             {
-                                <fieldset class="setup-step">
-                                    <legend class="num">2</legend>
+                                <div class="setup-step">
+                                    <span class="num" aria-hidden="true">2</span>
                                     <div>
-                                        <h4>@supplement.PluginLabel</h4>
                                         @foreach (var field in answer.Fields)
                                         {
                                             <partial name="_ConfigField" model="new ConfigFieldView(field, answer.ValueOf(field.Key), false)" />
                                         }
                                     </div>
-                                </fieldset>
+                                </div>
                             }
 
                             @if (Model.Followed is { } baseSource && Model.Downloaders.Count > 0)
                             {
-                                <fieldset class="setup-step">
-                                    <legend class="num">@(answer.Fields.Count > 0 ? "3" : "2")</legend>
+                                <div class="setup-step">
+                                    <span class="num" aria-hidden="true">@(answer.Fields.Count > 0 ? "3" : "2")</span>
                                     <div>
-                                        <h4>Base</h4>
                                         <div class="field">
                                             <label for="setup-downloader-@supplement.Plugin">Downloaded by</label>
                                             <select id="setup-downloader-@supplement.Plugin" class="control" name="downloader">
@@ -368,7 +349,7 @@
                                             </select>
                                         </div>
                                     </div>
-                                </fieldset>
+                                </div>
                             }
 
                             <div class="setup-foot">

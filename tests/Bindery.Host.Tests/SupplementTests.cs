@@ -278,9 +278,10 @@ public sealed class SupplementTests(SupplementFixture fixture)
         Assert.Contains("id=\"built-from\"", html);
         Assert.Contains("Stub Supplement", html);
         Assert.Contains("Not set up", html);
-        // The suggestion and the plugin's own setup field, rendered by the host.
-        Assert.Contains("Stub Work?", html);
+        // The suggested work, preselected, and the plugin's own setup field with its "None".
+        Assert.Contains("value=\"w1\" checked", html);
         Assert.Contains("name=\"field:channel\"", html);
+        Assert.Contains("<option value=\"\" selected=\"selected\">None</option>", html);
         // A secret setup field would be rendered back, so it never is.
         Assert.DoesNotContain("field:token", html);
 
@@ -353,6 +354,25 @@ public sealed class SupplementTests(SupplementFixture fixture)
         await ForgetRecentJobsAsync(bookId);
         using var stranger = await NotifyAsync("stub", null, bookId.ToString("D"));
         Assert.NotEqual(HttpStatusCode.Accepted, stranger.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_hint_just_after_an_update_is_told_when_to_come_back_not_dropped()
+    {
+        Reset();
+        var bookId = (await DownloadAsync(StubUrl(93))).BookId!.Value;
+
+        // The download that filed it just ran: acting now would be inside the debounce.
+        using var declined = await NotifyAsync("addon", StubUrl(93));
+        Assert.Equal(HttpStatusCode.OK, declined.StatusCode);
+        var body = await declined.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.False(body.GetProperty("accepted").GetBoolean());
+        Assert.InRange(body.GetProperty("retryAfter").GetInt32(), 5, 3600);
+
+        // Once the window has passed, the same hint is acted on.
+        await ForgetRecentJobsAsync(bookId);
+        using var accepted = await NotifyAsync("addon", StubUrl(93));
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
     }
 
     [Fact]

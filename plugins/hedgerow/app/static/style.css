@@ -3,17 +3,26 @@
    plain fallbacks for when the plugin document is opened outside Bindery. */
 
 :root {
-  --hg-gap: var(--bnd-space-3, 12px);
-  --hg-fg: var(--bnd-fg, #1c1c1c);
-  --hg-muted: var(--bnd-fg-muted, #6b7280);
-  --hg-bg: var(--bnd-bg, #ffffff);
-  --hg-card: var(--bnd-surface, #f6f7f9);
-  --hg-border: var(--bnd-border, #d9dde3);
-  --hg-accent: var(--bnd-accent, #3b6ea5);
+  /* Light or dark, the way Bindery's own pages pick: the root's color-scheme, which the host's
+     theme (sent over the bridge as data-theme) or else the OS decides. The --bnd-* tokens
+     resolve against it; the light-dark() fallbacks are for the page opened outside Bindery. */
+  color-scheme: light dark;
+  --hg-gap: 12px;
+  --hg-fg: var(--bnd-text, light-dark(#1c1c1c, #e6e6e6));
+  --hg-muted: var(--bnd-muted, light-dark(#5b6472, #9aa4b2));
+  --hg-bg: var(--bnd-bg, light-dark(#ffffff, #14171c));
+  --hg-card: var(--bnd-surface, light-dark(#f6f7f9, #1d222b));
+  --hg-border: color-mix(in srgb, var(--hg-fg) 20%, transparent);
+  --hg-accent: var(--bnd-accent, light-dark(#3b6ea5, #7fb0e3));
   --hg-radius: var(--bnd-radius, 8px);
-  --hg-danger: var(--bnd-danger, #a3231b);
+  --hg-danger: var(--bnd-danger, light-dark(#a3231b, #ff6b60));
   --hg-danger-line: color-mix(in srgb, var(--hg-danger) 45%, transparent);
+  --hg-discord: light-dark(#5b45c4, #a99bf5);
+  --hg-ok: light-dark(#227a4b, #6fd19b);
 }
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 * { box-sizing: border-box; }
 
@@ -26,14 +35,8 @@ body {
   line-height: 1.5;
 }
 
-body.hg-dark {
-  --hg-fg: var(--bnd-fg, #e6e6e6);
-  --hg-muted: var(--bnd-fg-muted, #9aa4b2);
-  --hg-bg: var(--bnd-bg, #14171c);
-  --hg-card: var(--bnd-surface, #1d222b);
-  --hg-border: var(--bnd-border, #333b47);
-  --hg-danger: var(--bnd-danger, #ff6b60);
-}
+/* Native controls take the page's colours, not the browser's light defaults. */
+select, input, textarea, button { color: inherit; }
 
 h1 { font-size: 1.3rem; margin: 0 0 var(--hg-gap); }
 h2 { font-size: 1.05rem; margin: 0 0 8px; }
@@ -106,10 +109,10 @@ h2 { font-size: 1.05rem; margin: 0 0 8px; }
   border: 1px solid var(--hg-border);
   white-space: nowrap;
 }
-.hg-badge.rr { background: rgba(59, 110, 165, 0.12); color: var(--hg-accent); }
-.hg-badge.discord { background: rgba(114, 89, 218, 0.14); color: #7259da; }
-.hg-badge.state-connected { color: #227a4b; border-color: #227a4b; }
-.hg-badge.state-error { color: #b23b3b; border-color: #b23b3b; }
+.hg-badge.rr { background: color-mix(in srgb, var(--hg-accent) 14%, transparent); color: var(--hg-accent); }
+.hg-badge.discord { background: color-mix(in srgb, var(--hg-discord) 16%, transparent); color: var(--hg-discord); }
+.hg-badge.state-connected { color: var(--hg-ok); border-color: var(--hg-ok); }
+.hg-badge.state-error { color: var(--hg-danger); border-color: var(--hg-danger); }
 
 /* Chapter list — the drag-and-drop surface. */
 .hg-list { list-style: none; margin: 0; padding: 0; }

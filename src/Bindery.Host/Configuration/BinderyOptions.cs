@@ -322,9 +322,11 @@ public sealed class UpdateOptions
     /// <summary>
     /// Smallest gap between two notification-driven updates of the same book (§3.7). A
     /// plugin ingesting a burst of files should debounce on its side too; this is the
-    /// backstop for when it does not.
+    /// backstop for when it does not. A hint inside the gap is declined with a
+    /// <c>retryAfter</c>, never dropped, so this bounds how often a book is rebuilt — not how
+    /// long a new chapter can wait.
     /// </summary>
-    public TimeSpan NotifyDebounce { get; set; } = TimeSpan.FromMinutes(5);
+    public TimeSpan NotifyDebounce { get; set; } = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Absolute URL advertised to plugins as the notification endpoint. Defaults to

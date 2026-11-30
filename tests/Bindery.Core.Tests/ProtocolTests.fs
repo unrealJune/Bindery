@@ -557,3 +557,15 @@ let ``status and setup requests carry the book id`` () =
 
     use attached = System.Text.Json.JsonDocument.Parse(Request.supplementSetup { fresh with Work = Some "7" })
     Assert.Equal("7", attached.RootElement.GetProperty("work").GetString())
+
+[<Fact>]
+let ``a select may offer an empty value as a choice`` () =
+    let status =
+        Setup.parseStatus
+            """{"registered":false,"fields":[{"key":"channel","label":"Channel","type":"select",
+                "options":[{"value":"","label":"None"},{"value":"1","label":"#a"},{"value":""}]}]}"""
+        |> ok
+
+    Assert.Equal<string list>([ ""; "1"; "" ], status.Fields.Head.Options |> List.map (fun o -> o.Value))
+    Assert.Equal("None", status.Fields.Head.Options.Head.Label)
+    Assert.Equal("None", (status.Fields.Head.Options |> List.last).Label)

@@ -113,19 +113,33 @@ public static class NotifyEndpoints
             var settings = options.Value.Updates;
             var since = DateTimeOffset.UtcNow - settings.NotifyDebounce;
 
-            var recent = await db.Jobs.AnyAsync(
-                job => job.BookId == book.Id
-                       && (job.CreatedAt >= since
-                           || job.Status == JobStatus.Queued
-                           || job.Status == JobStatus.Running),
-                ct);
+            var jobs = await db.Jobs
+                .Where(job => job.BookId == book.Id
+                              && (job.CreatedAt >= since || job.Status == JobStatus.Queued || job.Status == JobStatus.Running))
+                .Select(job => new { job.Status, job.CreatedAt })
+                .ToListAsync(ct);
 
-            if (recent)
+            if (jobs.Any(job => job.Status == JobStatus.Queued))
             {
-                // A burst of arrivals collapses to one update: the run already queued will
-                // pick up everything ingested since, because the plugin rebuilds from its
-                // whole store rather than from a delta.
-                return Results.Ok(new NotifyResponse(false, "an update for this book is already queued or was just run"));
+                // Final: the queued run has not started, and the plugin rebuilds from its
+                // whole store, so it will pick up everything ingested before it does.
+                return Results.Ok(new NotifyResponse(false, "an update for this book is already queued"));
+            }
+
+            if (jobs.Count > 0)
+            {
+                // Declined for timing only — a run is under way (it may already be past the
+                // point that would have seen this) or one just finished. Protocol §3.7: say
+                // when to come back, so the change is not lost until the next scheduled pass.
+                var running = jobs.Any(job => job.Status == JobStatus.Running);
+                var after = running
+                    ? RunningRetry
+                    : jobs.Max(job => job.CreatedAt) + settings.NotifyDebounce - DateTimeOffset.UtcNow;
+
+                return Results.Ok(new NotifyResponse(
+                    false,
+                    running ? "an update for this book is running" : "an update for this book just ran",
+                    (int)Math.Clamp(Math.Ceiling(after.TotalSeconds), 5, 3600)));
             }
 
             var result = await downloads.EnqueueUpdateAsync(book.Id, requestedBy: $"plugin:{plugin}", ct);
@@ -160,5 +174,12 @@ public static class NotifyEndpoints
 
     public sealed record NotifyRequest(string Plugin, string? SourceUrl, string? Reason, string? Book = null);
 
-    public sealed record NotifyResponse(bool Accepted, string? Reason);
+    /// <summary>How long a plugin is asked to wait when an update of the book is running.</summary>
+    private static readonly TimeSpan RunningRetry = TimeSpan.FromSeconds(30);
+
+    public sealed record NotifyResponse(
+        bool Accepted,
+        string? Reason,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        int? RetryAfter = null);
 }

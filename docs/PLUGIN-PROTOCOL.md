@@ -434,6 +434,14 @@ Content-Type: application/json
 "reason": "..."}` when understood but not acted on — unknown source, a job already running,
 or debounced; this is **not** an error. `401` bad token. `429` rate-limited.
 
+A declined hint **MAY** carry `"retryAfter": <seconds>`: the host could not act on it yet —
+an update of the book is running, or one ran within the debounce — but would after that. A
+plugin **SHOULD** send the hint again once that time has passed (a few times at most, the
+same hint, never a new one per attempt). Without `retryAfter` the decline is final: an update
+already queued will include the change, or the book is not one the host will act on. A host
+**MUST NOT** drop a hint it declined only for timing without saying when to come back —
+otherwise a chapter that arrives just after an update waits for the next scheduled pass.
+
 **It is a hint, never a command.** Bindery **MAY** coalesce, defer, rate-limit, or ignore
 any notification, and a plugin **MUST NOT** depend on one being honoured. The host's own
 update schedule is the backstop that makes this endpoint an optimization rather than a
@@ -1148,5 +1156,6 @@ not a framework, not a base image.
 | 1 (additive) | §3.8 pins down `auth_required` for circulation: only a refusal of the credentials by the library, never an outage, bot check, or refused session; `retryable: true` on it means "unsure" and is transient; a plugin re-establishes a dropped session itself; hosts bound refused sign-ins and tell the person. No version bump: a plugin that already used the code only for refused credentials is unchanged, and the host rules only make a host more patient. |
 | 1 (additive) | `ui.mode: "sandboxed"` added — a full document in an opaque-origin iframe, plugin JavaScript permitted, host communication via the `postMessage` bridge. `fragment` deprecated but unchanged. `iframe` becomes a deprecated alias for `sandboxed`. No version bump: unknown `ui.mode` values already degrade to `declarative`. |
 | 1 (additive) | Several people per installation (§2.3). New headers `X-Bindery-User` and `X-Bindery-Role`; config `scope` (§4.1); `access` on actions and `ui.nav` entries; `ui.adminPaths`. No version bump: every new member is optional with a default that reproduces the old behaviour — `scope` defaults to `install`, `access` to `member` — and an older plugin that ignores the headers still works, with all of its configuration shared as before. |
+| 1 (additive) | §3.7: a declined hint may carry `retryAfter`, and a host must give one when it declines only for timing (a running or just-finished update), so the hint is retried rather than lost until the next scheduled pass. No version bump: older plugins ignore the member and behave as before. |
 | 1 (additive) | §3.9 setup: `supplement.setup`, `POST /bindery/v1/supplement/status` and `/setup`, and an opaque `book` id on supplement requests and §3.7 hints — a book is registered with a supplement from its own page, with fields the plugin declares, instead of by URLs happening to match. The host also stops sending `knownUpdated` for a person's update of a supplemented book. No version bump: every new member is optional, a host that ignores the flag falls back to pattern matching, and older plugins ignore `book` as an unknown member. |
 | 1 (additive) | `capabilities.supplement`, the manifest's `supplement` block, and §3.9 added — a plugin may add to a book another plugin downloaded (the base is uploaded to it, it returns a replacement or declines) instead of carrying its own downloader. Per-book `auto`/`on`/`off` modes are host state. §3.7 extended so a supplement may hint about books it supplements. No version bump: the capability defaults to `false`, a host that does not implement it never calls the new endpoints, and a supplement still serves every required endpoint. |

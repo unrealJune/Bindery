@@ -7,7 +7,7 @@ fetches the serial through whichever plugin reads its site and hands the result 
 
 from __future__ import annotations
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 # Books Hedgerow may add to without being set up for them: the author's own site. Anything
 # else is set up from the book's page (protocol 3.9 setup), which is the normal way now.

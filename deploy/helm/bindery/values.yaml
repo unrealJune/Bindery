@@ -119,8 +119,9 @@ bindery:
     # Ceiling per sweep, so a library that has been offline does not queue everything at
     # once and hammer a single site.
     maxPerSweep: 4
-    # Smallest gap between two notification-driven updates of one book (protocol 3.7).
-    notifyDebounce: 00:05:00
+    # Smallest gap between two notification-driven updates of one book (protocol 3.7). A hint
+    # inside it is answered "retry after N seconds", not dropped.
+    notifyDebounce: 00:01:00
     # Where plugins send change notifications. Loopback because plugins run as sidecars in
     # this pod: the call never leaves the pod, so the endpoint needs no ingress rule and is
     # not reachable from outside. A `service`-mode plugin elsewhere needs a routable URL.

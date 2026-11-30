@@ -35,6 +35,12 @@ SETTING_NOTIFY_TOKEN = "notify_token"
 # messages in a batch of forwarded EPUBs, comfortably shorter than any update interval.
 DEBOUNCE_SECONDS = 20.0
 
+# A hint Bindery declines for timing is sent again when it says, this many times at most and
+# never sooner than asked or later than the cap — so a chapter that lands during an update
+# reaches the book minutes later, not at the next scheduled pass.
+MAX_RETRIES = 6
+MAX_RETRY_SECONDS = 600.0
+
 _TIMEOUT = 10.0
 
 
@@ -56,6 +62,9 @@ class Outcome:
     accepted: bool
     message: str
     at: float = field(default_factory=time)
+    # Seconds Bindery asked us to wait before sending the same hint again (protocol 3.7):
+    # it declined for timing only — an update is running, or one just ran.
+    retry_after: Optional[float] = None
 
 
 class Notifier:
@@ -119,7 +128,11 @@ class Notifier:
                               book: Optional[str] = None) -> None:
         try:
             await asyncio.sleep(DEBOUNCE_SECONDS)
-            await asyncio.to_thread(self.send_now, source_url, reason, book)
+            for _ in range(1 + MAX_RETRIES):
+                outcome = await asyncio.to_thread(self.send_now, source_url, reason, book)
+                if outcome.accepted or not outcome.retry_after:
+                    break
+                await asyncio.sleep(min(max(outcome.retry_after, 1.0), MAX_RETRY_SECONDS))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -175,10 +188,13 @@ class Notifier:
             with urllib.request.urlopen(request, timeout=_TIMEOUT) as response:
                 payload = json.loads(response.read() or b"{}")
             accepted = response.status == 202 or bool(payload.get("accepted"))
+            retry_after = _seconds(payload.get("retryAfter")) if not accepted else None
             log.info("notified Bindery about %s: %s", source_url,
-                     "queued" if accepted else f"declined ({payload.get('reason')})")
+                     "queued" if accepted else f"declined ({payload.get('reason')})"
+                     + (f", retrying in {retry_after:.0f}s" if retry_after else ""))
             return self._record(source_url, Outcome(
-                accepted, "update queued" if accepted else str(payload.get("reason") or "declined")))
+                accepted, "update queued" if accepted else str(payload.get("reason") or "declined"),
+                retry_after=retry_after))
         except urllib.error.HTTPError as exc:
             # 401 means the host restarted and minted a new token; the next request Bindery
             # makes will re-advertise it, so there is nothing to do but drop this one.
@@ -187,3 +203,12 @@ class Notifier:
                 "Bindery did not recognise Hedgerow's notification token — it changes when "
                 "Bindery restarts, and is re-learned on Bindery's next request")
                 if exc.code == 401 else f"Bindery refused the notification (HTTP {exc.code})"))
+
+
+def _seconds(value) -> Optional[float]:
+    """A positive number of seconds from the host, or None for anything else."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None

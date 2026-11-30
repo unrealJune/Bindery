@@ -54,8 +54,11 @@
 
   parent.postMessage({ bindery: 1, type: "ready" }, "*");
 
+  /* The host's theme choice, applied the way its own pages apply it: data-theme on the root
+     pins color-scheme, and "auto" leaves it to the OS. The CSS tokens follow from there. */
   function applyTheme(theme) {
-    document.body.classList.toggle("hg-dark", theme === "dark");
+    if (theme === "light" || theme === "dark") document.documentElement.setAttribute("data-theme", theme);
+    else document.documentElement.removeAttribute("data-theme");
   }
 
   // ---- tiny DOM helpers (textContent everywhere: no HTML injection) --------
