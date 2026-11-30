@@ -117,6 +117,11 @@ With no token, the bot stays dormant and Hedgerow hands every book back as it ca
   file *names its own source* — `dc:source`, or a `dc:identifier` that is a URL — the work
   is created and bound from that, no posted URL needed. A file that claims nothing is still
   ignored: a title is not an identity, and two serials sharing one would merge silently.
+- **Catching up.** Discord pushes a message once, to a connected bot; anything posted
+  during a restart or an outage is never delivered. So on every (re)connect, and every hour
+  after, the bot reads each watched channel's history since the last message it handled
+  (a marker per channel, kept in the store) and ingests the EPUBs it missed. It is
+  idempotent against the live handler, and it never rebinds a channel from an old URL post.
 - **Forwarded messages.** Both `message.attachments` and every
   `message_snapshots[*].attachments` are checked — forwarded advance copies live only in the
   snapshots.

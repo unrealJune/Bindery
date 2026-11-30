@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from typing import List, Optional, Set
 
 from . import epub, merge, notify, urls
@@ -31,6 +32,16 @@ log = logging.getLogger("bindery.hedgerow")
 
 SETTING_TOKEN = "discord_token"
 SETTING_CHANNELS = "discord_channels"
+# Per channel, the newest message the bot has handled: where a catch-up resumes.
+SETTING_LAST_MESSAGE = "last_message:"
+
+# Discord only delivers messages while the bot is connected; anything posted during a
+# restart or an outage is never pushed again. So on every (re)connect, and hourly after, the
+# bot reads back what each watched channel received since the last message it handled.
+CATCH_UP_SECONDS = 3600.0
+# How far back a catch-up reads: per channel, and on the very first run (no marker yet).
+CATCH_UP_LIMIT = 200
+FIRST_CATCH_UP_LIMIT = 50
 
 # A URL posted in a watched channel binds it to that work: a page on the author's site.
 # Matched in free text, so a URL inside a sentence still counts.
@@ -52,6 +63,8 @@ class BotManager:
         self._channels: Set[str] = set()
         self._task: Optional[asyncio.Task] = None
         self._client = None
+        self._sweeper: Optional[asyncio.Task] = None
+        self._last_catch_up: Optional[float] = None
         self._status = "disabled"
         self._detail = "no bot token configured"
         self._user: Optional[str] = None
@@ -94,6 +107,11 @@ class BotManager:
         self._task = asyncio.create_task(self._run(), name="hedgerow-discord")
 
     async def stop(self) -> None:
+        if self._sweeper is not None:
+            self._sweeper.cancel()
+            with _suppress(asyncio.CancelledError):
+                await self._sweeper
+            self._sweeper = None
         if self._client is not None:
             with _suppress():
                 await self._client.close()
@@ -120,6 +138,11 @@ class BotManager:
             self._user = str(client.user)
             self._detail = f"connected as {self._user}"
             log.info("Discord bot connected as %s", self._user)
+            # on_ready fires again after every reconnect: the sweep restarts, so the first
+            # thing it does is read back whatever was posted while the bot was away.
+            if self._sweeper is not None:
+                self._sweeper.cancel()
+            self._sweeper = asyncio.create_task(self._sweep_forever(client), name="hedgerow-catch-up")
 
         @client.event
         async def on_message(message):
@@ -135,13 +158,73 @@ class BotManager:
             self._status, self._detail = "error", f"{type(exc).__name__}"
             log.warning("Discord bot stopped: %s", type(exc).__name__)
 
-    async def _handle(self, message) -> None:
+    # ------------------------------------------------------------ catching up
+
+    async def _sweep_forever(self, client) -> None:
+        while True:
+            try:
+                await self.catch_up(client)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Discord catch-up failed: %s", type(exc).__name__)
+            await asyncio.sleep(CATCH_UP_SECONDS)
+
+    async def catch_up(self, client) -> int:
+        """Handle every message each watched channel got since the last one handled.
+
+        Returns how many messages were read. Idempotent: chapters are keyed, so a message the
+        live handler also saw adds nothing, and the fetch log only hears about files that
+        added something. A catch-up never binds a channel from an old URL post — binding is
+        setup's job — it only ingests EPUBs.
+        """
+        read = 0
+        for channel_id in sorted(self._channels):
+            channel = client.get_channel(int(channel_id))
+            if channel is None:
+                with _suppress():
+                    channel = await client.fetch_channel(int(channel_id))
+            if channel is None:
+                continue
+            last = self._store.get_setting(SETTING_LAST_MESSAGE + channel_id)
+            if last:
+                history = channel.history(after=_Snowflake(int(last)), oldest_first=True, limit=CATCH_UP_LIMIT)
+                messages = [message async for message in history]
+            else:
+                messages = [message async for message in channel.history(limit=FIRST_CATCH_UP_LIMIT)]
+                messages.reverse()  # newest-first without `after`; handle oldest first
+            for message in messages:
+                await self._handle(message, catching_up=True)
+            read += len(messages)
+        self._last_catch_up = time.time()
+        if read:
+            log.info("Discord catch-up read %d message(s)", read)
+        return read
+
+    def _remember(self, channel_id: str, message) -> None:
+        """Move the channel's marker forward to this message, never back."""
+        message_id = getattr(message, "id", None)
+        if not isinstance(message_id, int):
+            return
+        key = SETTING_LAST_MESSAGE + channel_id
+        current = self._store.get_setting(key)
+        if not current or int(current) < message_id:
+            self._store.set_setting(key, str(message_id))
+
+    # ------------------------------------------------------------ messages
+
+    async def _handle(self, message, *, catching_up: bool = False) -> None:
         channel_id = str(getattr(message.channel, "id", ""))
         if self._channels and channel_id not in self._channels:
             return
+        try:
+            await self._handle_watched(message, channel_id, catching_up)
+        finally:
+            self._remember(channel_id, message)
 
-        # A posted work URL (re)binds this channel's current work.
-        match = _WORK_URL.search(message.content or "")
+    async def _handle_watched(self, message, channel_id: str, catching_up: bool) -> None:
+        # A posted work URL (re)binds this channel's current work — live only; see catch_up.
+        match = None if catching_up else _WORK_URL.search(message.content or "")
         if match:
             # Keyed exactly as a handed-over book is matched (urls.normalize), so a bare
             # http:// link and the canonical form are one work, not two.
@@ -178,9 +261,11 @@ class BotManager:
                     continue
                 bound_id = work_id
 
-            self._ingest_epub(work_id, data, ts, filename=str(getattr(attachment, "filename", "")))
+            self._ingest_epub(work_id, data, ts, filename=str(getattr(attachment, "filename", "")),
+                              record_empty=not catching_up)
 
-    def _ingest_epub(self, work_id: int, data: bytes, discord_ts: float, *, filename: str = "") -> None:
+    def _ingest_epub(self, work_id: int, data: bytes, discord_ts: float, *, filename: str = "",
+                     record_empty: bool = True) -> None:
         tmp_dir = os.path.join(DATA_DIR, "incoming")
         os.makedirs(tmp_dir, exist_ok=True)
         added = 0
@@ -208,8 +293,11 @@ class BotManager:
                 os.unlink(path)
         # Kept for the book's fetch log: the next supplement says what arrived, even when it
         # added nothing — "already had all three" answers "did the bot see my post?" too.
-        self._store.record_ingest(work_id=work_id, filename=filename, discord_ts=discord_ts or None,
-                                  chapters=seen, added=added_titles)
+        # A catch-up re-reads messages the live handler may have seen; only what it actually
+        # added is news then.
+        if added or record_empty:
+            self._store.record_ingest(work_id=work_id, filename=filename, discord_ts=discord_ts or None,
+                                      chapters=seen, added=added_titles)
         if added:
             log.info("ingested %d new chapter(s) from a Discord EPUB into work %s", added, work_id)
             # The host cannot have known this arrived, so tell it (protocol 3.7). Debounced
@@ -265,6 +353,7 @@ class BotManager:
             "detail": self._detail,
             "user": self._user,
             "channels": sorted(self._channels),
+            "lastCatchUp": self._last_catch_up,
         }
 
 
@@ -289,6 +378,13 @@ def _timestamp(message) -> float:
 
 def _split_channels(value: str) -> List[str]:
     return [part.strip() for part in re.split(r"[,\s]+", value or "") if part.strip()]
+
+
+class _Snowflake:
+    """What discord.py's history(after=...) wants: anything with an `id`. No import needed."""
+
+    def __init__(self, id: int):
+        self.id = id
 
 
 class _suppress:
