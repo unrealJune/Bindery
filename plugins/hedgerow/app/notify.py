@@ -22,6 +22,8 @@ import json
 import logging
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
+from time import time
 from typing import Optional
 
 log = logging.getLogger("bindery.hedgerow")
@@ -36,6 +38,26 @@ DEBOUNCE_SECONDS = 20.0
 _TIMEOUT = 10.0
 
 
+def target_url(work) -> Optional[str]:
+    """The URL to name a work by in a notification (protocol 3.7).
+
+    The one Bindery filed the book under, once a supplement has told us; until then the
+    work's own URL, which Bindery may not know yet.
+    """
+    if work is None:
+        return None
+    return work.bindery_url or work.source_url or work.hedgerow_url or None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What became of one notification: whether Bindery queued an update, and its words."""
+
+    accepted: bool
+    message: str
+    at: float = field(default_factory=time)
+
+
 class Notifier:
     """Debounced, best-effort delivery of change hints.
 
@@ -48,6 +70,7 @@ class Notifier:
     def __init__(self, store):
         self._store = store
         self._pending: dict[str, asyncio.Task] = {}
+        self._last: dict[str, Outcome] = {}
 
     # ------------------------------------------------------------ configuration
 
@@ -96,15 +119,41 @@ class Notifier:
         except Exception as exc:
             log.info("change notification not delivered (%s); the host's schedule will catch it",
                      type(exc).__name__)
+            self._record(source_url, Outcome(False, f"could not reach Bindery ({type(exc).__name__})"))
         finally:
             self._pending.pop(source_url, None)
 
-    def _post(self, source_url: str, reason: str) -> None:
+    def send_now(self, source_url: str, reason: str) -> Outcome:
+        """Ask for an update right away, and say what Bindery answered.
+
+        The person-driven twin of `schedule`: someone pressed a button, so there is nothing
+        to debounce, and the answer is worth showing them — it is the only window onto why
+        an automatic hint did or did not land. Synchronous; run it off the event loop.
+        """
+        if not source_url:
+            return Outcome(False, "this work has no URL Bindery could know it by")
+        if not self.configured():
+            return Outcome(False, "Bindery has not told Hedgerow where to send updates yet — "
+                                  "it does on its next request to the plugin")
+        try:
+            return self._post(source_url, reason)
+        except Exception as exc:
+            return self._record(source_url, Outcome(False, f"could not reach Bindery ({type(exc).__name__})"))
+
+    def last(self, source_url: str) -> Optional[Outcome]:
+        """What Bindery said the last time it was told about this source, if this process knows."""
+        return self._last.get(source_url)
+
+    def _record(self, source_url: str, outcome: Outcome) -> Outcome:
+        self._last[source_url] = outcome
+        return outcome
+
+    def _post(self, source_url: str, reason: str) -> Outcome:
         url = self._store.get_setting(SETTING_NOTIFY_URL)
         token = self._store.get_setting(SETTING_NOTIFY_TOKEN)
 
         if not url or not token:
-            return
+            return Outcome(False, "no notification endpoint is known")
 
         body = json.dumps({
             "plugin": "hedgerow",
@@ -122,7 +171,13 @@ class Notifier:
             accepted = response.status == 202 or bool(payload.get("accepted"))
             log.info("notified Bindery about %s: %s", source_url,
                      "queued" if accepted else f"declined ({payload.get('reason')})")
+            return self._record(source_url, Outcome(
+                accepted, "update queued" if accepted else str(payload.get("reason") or "declined")))
         except urllib.error.HTTPError as exc:
             # 401 means the host restarted and minted a new token; the next request Bindery
             # makes will re-advertise it, so there is nothing to do but drop this one.
             log.info("Bindery refused a change notification: HTTP %s", exc.code)
+            return self._record(source_url, Outcome(False, (
+                "Bindery did not recognise Hedgerow's notification token — it changes when "
+                "Bindery restarts, and is re-learned on Bindery's next request")
+                if exc.code == 401 else f"Bindery refused the notification (HTTP {exc.code})"))
