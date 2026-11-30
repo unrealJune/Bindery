@@ -70,6 +70,15 @@ This matters, so it is stated plainly.
 - The sign-in form's fields (`name`, `user_pin`, `authenticity_token`).
 - That the holds and checkouts endpoints exist and require a session.
 
+**Verified against the public BiblioCommons web client (November 2026):**
+
+- Place-hold bodies carry `materialParams: { branchId, expiryDate, errorMessageLocale }`,
+  not a top-level `pickupLocation`. The deployed plugin omitted `materialParams`, and both
+  SPL and KCLS rejected its hold requests with HTTP 422. When no branch is selected, the
+  plugin reads this account's saved hold branch or first preferred location, using the
+  web client's empty branch code when neither is set.
+  This request shape is regression tested, but placing a real hold remains unverified.
+
 **Not verified — no library card was used while building this:**
 
 - That a successful sign-in yields the `bc_access_token` / `session_id` cookies and an

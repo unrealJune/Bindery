@@ -307,6 +307,77 @@ class FormToken(unittest.TestCase):
 
 
 class Holds(unittest.TestCase):
+    def test_a_selected_pickup_branch_uses_the_web_clients_material_params(self):
+        session = session_with([("/holds", gateway({"successCount": 1}))])
+
+        account.place_hold(session, "S246C1307417", "3")
+
+        method, url, kwargs = session.browser.calls[0]
+        self.assertEqual(("POST", f"{SPL.gateway}/holds?locale=en-US"), (method, url))
+        self.assertEqual({
+            "metadataId": "S246C1307417",
+            "materialType": "PHYSICAL",
+            "accountId": 42,
+            "enableSingleClickHolds": False,
+            "materialParams": {"branchId": "3", "expiryDate": None, "errorMessageLocale": "en-US"},
+        }, kwargs["json_body"])
+
+    def test_no_selected_branch_uses_only_this_accounts_preferred_location(self):
+        state = ('<script>{"entities":{"accounts":{'
+                 '"11":{"preferredLocations":["OTHER"]},'
+                 '"42":{"preferredLocations":["PREFERRED","SECOND"]}}}}</script>')
+        session = session_with([("/v2/holds", page(state)), ("/holds", gateway({"successCount": 1}))])
+
+        account.place_hold(session, "S246C1250801", None)
+
+        body = session.browser.calls[-1][2]["json_body"]
+        self.assertEqual("PREFERRED", body["materialParams"]["branchId"])
+
+    def test_the_enabled_single_click_pickup_branch_takes_precedence(self):
+        state = ('<script>{"accounts":{"42":{"preferredLocations":["PREFERRED"],'
+                 '"singleClickHoldsSettings":{"enabled":true,"branchId":"SAVED"}}}}</script>')
+        session = session_with([("/v2/holds", page(state)), ("/holds", gateway({"successCount": 1}))])
+
+        account.place_hold(session, "S246C1250801", None)
+
+        self.assertEqual("SAVED", session.browser.calls[-1][2]["json_body"]["materialParams"]["branchId"])
+
+    def test_no_preferred_branch_uses_the_web_clients_empty_branch_code(self):
+        session = session_with([
+            ("/v2/holds", page('<script>{"accounts":{"42":{"preferredLocations":[]}}}</script>')),
+            ("/holds", gateway({"successCount": 1})),
+        ])
+
+        account.place_hold(session, "S246C1250801", None)
+
+        self.assertEqual("", session.browser.calls[-1][2]["json_body"]["materialParams"]["branchId"])
+
+    def test_missing_account_settings_never_uses_another_cards_branch_or_places_a_hold(self):
+        session = session_with([
+            ("/v2/holds", page('<script>{"accounts":{"11":{"preferredLocations":["OTHER"]}}}</script>')),
+        ])
+
+        with self.assertRaises(SiteError) as caught:
+            account.place_hold(session, "S246C1250801", None)
+
+        self.assertEqual("parse", caught.exception.code)
+        self.assertEqual(["GET"], [method for method, _, _ in session.browser.calls])
+
+    def test_malformed_pickup_settings_never_place_a_hold(self):
+        for settings in ({"preferredLocations": ""},
+                         {"preferredLocations": [False]},
+                         {"singleClickHoldsSettings": []},
+                         {"singleClickHoldsSettings": {"enabled": True, "branchId": False}}):
+            with self.subTest(settings=settings):
+                state = json.dumps({"accounts": {"42": settings}})
+                session = session_with([("/v2/holds", page(state))])
+
+                with self.assertRaises(SiteError) as caught:
+                    account.place_hold(session, "S246C1250801", None)
+
+                self.assertEqual("parse", caught.exception.code)
+                self.assertEqual(["GET"], [method for method, _, _ in session.browser.calls])
+
     def test_a_refusal_becomes_a_circulation_error_code(self):
         refusal = Response(409, "https://gateway", b'{"error":{"message":"You already have a hold on this title"}}')
         session = session_with([("/holds", refusal)])
@@ -316,8 +387,9 @@ class Holds(unittest.TestCase):
         self.assertEqual("already_held", caught.exception.code)
 
         body = session.browser.calls[0][2]["json_body"]
-        self.assertEqual({"metadataId": "S246C1", "materialType": "PHYSICAL", "pickupLocation": "3", "accountId": 42},
-                         {k: body[k] for k in ("metadataId", "materialType", "pickupLocation", "accountId")})
+        self.assertEqual({"metadataId": "S246C1", "materialType": "PHYSICAL", "accountId": 42},
+                         {k: body[k] for k in ("metadataId", "materialType", "accountId")})
+        self.assertEqual("3", body["materialParams"]["branchId"])
 
 
 if __name__ == "__main__":
