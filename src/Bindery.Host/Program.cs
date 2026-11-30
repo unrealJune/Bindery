@@ -88,6 +88,7 @@ builder.Services.AddScoped<LibraryScanner>();
 builder.Services.AddScoped<LibraryWriter>();
 builder.Services.AddScoped<ShelfService>();
 builder.Services.AddScoped<BookSources>();
+builder.Services.AddScoped<SupplementSetup>();
 builder.Services.AddHostedService<DownloadWorker>();
 builder.Services.AddHostedService<UpdateScheduler>();
 

@@ -1775,6 +1775,146 @@ form > label {
 }
 
 /* Forms that stay folded until asked for: adding a source, merging a book. */
+/* ------------------------------------------------------------ book page: built from (protocol §3.9) */
+
+/* "Built from": the base, then each supplement laid over it, read top to bottom. */
+.built-from { display: flex; flex-direction: column; border-top: 1px solid var(--hairline); }
+.built-row {
+    display: grid;
+    grid-template-columns: 9rem minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--s5);
+    padding: var(--s5) var(--s3);
+    border-bottom: 1px solid var(--hairline-soft);
+    font-size: 0.84rem;
+}
+.built-row .role {
+    display: block;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    margin-bottom: 4px;
+}
+.built-what { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.built-what strong { font-weight: 600; }
+.built-what small { color: var(--ink-muted); font-size: 0.76rem; }
+.built-what a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.built-actions { display: flex; flex-wrap: wrap; gap: var(--s3); justify-content: flex-end; align-items: center; }
+.built-plus {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    color: var(--ink-muted);
+    padding: 2px var(--s3);
+    font-size: 0.72rem;
+    letter-spacing: 0.06em;
+}
+
+/* State line under a supplement: one word of truth, colour carried by a pip, not the text. */
+.state { display: inline-flex; align-items: center; gap: 6px; font-size: 0.76rem; }
+.state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.state-ok { color: var(--ok); }
+.state-warn { color: var(--amber); }
+.state-off { color: var(--ink-muted); }
+.state-err { color: var(--err); }
+.state span { color: var(--ink); }
+
+/* Per-row "More" menu: a disclosure, so the page still ships no JavaScript. */
+.row-menu { position: relative; }
+.row-menu > summary {
+    list-style: none;
+    cursor: pointer;
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+    padding: 6px 10px;
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+}
+.row-menu > summary::-webkit-details-marker { display: none; }
+.row-menu-panel {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 5;
+    min-width: 15rem;
+    display: flex;
+    flex-direction: column;
+    padding: 6px;
+    background: var(--panel, var(--page));
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+}
+.row-menu-panel button {
+    text-align: left;
+    background: none;
+    border: 0;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.82rem;
+    padding: 8px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+}
+.row-menu-panel button small { display: block; color: var(--ink-muted); font-size: 0.72rem; }
+.row-menu-panel button:hover,
+.row-menu-panel a:hover { background: var(--hairline-soft); }
+.row-menu-panel form { display: contents; }
+.row-menu-panel .row-menu-form { display: flex; gap: 6px; align-items: center; padding: 4px; }
+.row-menu-panel a {
+    color: var(--ink); text-decoration: none; font-size: 0.82rem; padding: 8px 10px; border-radius: 5px;
+}
+.row-menu-panel .danger { color: var(--err); }
+
+/* The setup flow: numbered steps inside the supplement row. */
+.setup-disclosure, .built-row > .suggest { grid-column: 1 / -1; }
+.setup-disclosure > summary { list-style: none; display: inline-flex; width: fit-content; cursor: pointer; }
+.setup-disclosure > summary::-webkit-details-marker { display: none; }
+.setup-disclosure[open] > summary { display: none; }
+.setup-panel {
+    margin-top: var(--s4);
+    padding: var(--s6);
+    border: 1px solid var(--accent-line);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s6);
+}
+.setup-step { display: grid; grid-template-columns: 2rem minmax(0, 1fr); gap: var(--s4); margin: 0; padding: 0; border: 0; min-width: 0; }
+.setup-step > legend { float: left; padding: 0; }
+.setup-step > .num {
+    width: 1.6rem; height: 1.6rem; border-radius: 50%;
+    display: grid; place-items: center;
+    font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.74rem;
+    border: 1px solid var(--accent-line); color: var(--accent);
+}
+.setup-step h4 { margin: 2px 0 4px; font-size: 0.92rem; font-weight: 600; }
+.setup-step p { margin: 0 0 var(--s3); color: var(--ink-muted); font-size: 0.8rem; }
+.choice {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 8px; margin-bottom: 8px;
+    font-size: 0.84rem; cursor: pointer;
+}
+.choice:has(input:checked) { border-color: var(--accent); }
+.choice small { display: block; color: var(--ink-muted); font-size: 0.74rem; }
+.choice input { margin-top: 3px; }
+.setup-foot { display: flex; gap: var(--s4); align-items: center; flex-wrap: wrap; }
+.setup-foot small { color: var(--ink-muted); font-size: 0.76rem; }
+
+/* A suggestion banner: Hedgerow thinks it might know this book. */
+.suggest {
+    display: flex; gap: var(--s5); align-items: center; justify-content: space-between; flex-wrap: wrap;
+    padding: var(--s5); border: 1px dashed var(--accent-line); border-radius: 10px; font-size: 0.84rem;
+}
+.suggest small { display: block; color: var(--ink-muted); font-size: 0.76rem; }
+
+
+@media (max-width: 40rem) {
+    .built-row { grid-template-columns: minmax(0, 1fr); }
+    .built-actions { justify-content: flex-start; }
+    .row-menu-panel { left: 0; right: auto; }
+}
+
 .disclosure {
     margin-top: var(--s5);
     padding-top: var(--s4);

@@ -32,8 +32,8 @@ log = logging.getLogger("bindery.hedgerow")
 SETTING_TOKEN = "discord_token"
 SETTING_CHANNELS = "discord_channels"
 
-# A URL posted in a watched channel binds it to that work: a Royal Road fiction, or a page on
-# the author's mirror. Matched in free text, so a URL inside a sentence still counts.
+# A URL posted in a watched channel binds it to that work: a page on the author's site.
+# Matched in free text, so a URL inside a sentence still counts.
 _WORK_URL = urls.IN_TEXT_RE
 
 
@@ -140,7 +140,7 @@ class BotManager:
         if self._channels and channel_id not in self._channels:
             return
 
-        # A posted work URL (Royal Road or the mirror) (re)binds this channel's current work.
+        # A posted work URL (re)binds this channel's current work.
         match = _WORK_URL.search(message.content or "")
         if match:
             # Keyed exactly as a handed-over book is matched (urls.normalize), so a bare
@@ -178,17 +178,20 @@ class BotManager:
                     continue
                 bound_id = work_id
 
-            self._ingest_epub(work_id, data, ts)
+            self._ingest_epub(work_id, data, ts, filename=str(getattr(attachment, "filename", "")))
 
-    def _ingest_epub(self, work_id: int, data: bytes, discord_ts: float) -> None:
+    def _ingest_epub(self, work_id: int, data: bytes, discord_ts: float, *, filename: str = "") -> None:
         tmp_dir = os.path.join(DATA_DIR, "incoming")
         os.makedirs(tmp_dir, exist_ok=True)
         added = 0
+        added_titles: List[str] = []
+        seen = 0
         with tempfile.NamedTemporaryFile(dir=tmp_dir, suffix=".epub", delete=False) as handle:
             handle.write(data)
             path = handle.name
         try:
             for chapter in epub.read_chapters(path):
+                seen += 1
                 arc, part = merge.parse_number(chapter.title)
                 if self._store.ingest_chapter(
                     work_id=work_id,
@@ -199,17 +202,23 @@ class BotManager:
                     arc=arc, part=part, discord_ts=discord_ts,
                 ):
                     added += 1
+                    added_titles.append(chapter.title)
         finally:
             with _suppress():
                 os.unlink(path)
+        # Kept for the book's fetch log: the next supplement says what arrived, even when it
+        # added nothing — "already had all three" answers "did the bot see my post?" too.
+        self._store.record_ingest(work_id=work_id, filename=filename, discord_ts=discord_ts or None,
+                                  chapters=seen, added=added_titles)
         if added:
             log.info("ingested %d new chapter(s) from a Discord EPUB into work %s", added, work_id)
             # The host cannot have known this arrived, so tell it (protocol 3.7). Debounced
             # and best-effort: if it never lands, the update schedule still gets there.
             work = self._store.get_work(work_id)
             url = notify.target_url(work)
-            if url and self._notifier is not None:
-                self._notifier.schedule(url, reason=f"{added} new chapter(s) from Discord")
+            book = work.bindery_book if work else None
+            if (url or book) and self._notifier is not None:
+                self._notifier.schedule(url, reason=f"{added} new chapter(s) from Discord", book=book)
 
     def _associate(self, channel_id: str, data: bytes) -> Optional[int]:
         """Bind a channel from an EPUB that names its own source. None if it names none."""
@@ -236,6 +245,19 @@ class BotManager:
         return work.id
 
     # ------------------------------------------------------------ introspection
+
+    def watched_channels(self) -> List[tuple]:
+        """The watched channels as (id, label) for a setup form: `#name` once Discord has told
+        the bot, else the bare id. Read from the client's cache, never fetched."""
+        found = []
+        for channel_id in sorted(self._channels):
+            label = channel_id
+            with _suppress():
+                cached = self._client.get_channel(int(channel_id)) if self._client is not None else None
+                if cached is not None and getattr(cached, "name", None):
+                    label = f"#{cached.name}"
+            found.append((channel_id, label))
+        return found
 
     def status(self) -> dict:
         return {

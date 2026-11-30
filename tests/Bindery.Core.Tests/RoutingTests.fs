@@ -123,7 +123,7 @@ let private supplement name priority patterns =
     compile
         { manifest name priority false [] with
             Capabilities = { Capabilities.Default with Supplement = true }
-            Supplement = Some { Matches = patterns } }
+            Supplement = Some { Matches = patterns; Setup = false } }
 
 let private merger = supplement "merger" 0 [ @"^https?://(www\.)?serial\.invalid([/?#]|$)" ]
 let private manualOnly = supplement "manual" 0 []

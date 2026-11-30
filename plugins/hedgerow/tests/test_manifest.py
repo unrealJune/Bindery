@@ -43,23 +43,23 @@ class SupplementManifestTests(unittest.TestCase):
         self.assertEqual([], manifest["matches"])
         self.assertFalse(manifest["capabilities"]["probe"])
 
-    def test_it_supplements_royal_road_and_the_mirror(self):
+    def test_it_supplements_the_mirror_and_never_royal_road(self):
         import re
 
         manifest = build_manifest()
         self.assertTrue(manifest["capabilities"]["supplement"])
         patterns = [re.compile(p, re.I) for p in manifest["supplement"]["matches"]]
-        for url in ("https://www.royalroad.com/fiction/140087", "https://hungryshedgerow.net/table-of-contents/"):
-            with self.subTest(url=url):
-                self.assertTrue(any(p.match(url) for p in patterns))
-        for url in ("https://royalroad.com.evil/fiction/1", "https://example.com/"):
+        self.assertTrue(any(p.match("https://hungryshedgerow.net/table-of-contents/") for p in patterns))
+        for url in ("https://www.royalroad.com/fiction/140087", "https://hungryshedgerow.net.evil/", "https://example.com/"):
             with self.subTest(url=url):
                 self.assertFalse(any(p.match(url) for p in patterns))
 
     def test_the_old_scrape_action_is_gone(self):
         names = {action["name"] for action in build_manifest()["actions"]}
         self.assertNotIn("rescan", names)
-        self.assertIn("link", names)
+        # Linking URLs by hand gave way to setting a book up from its page (§3.9 setup).
+        self.assertNotIn("link", names)
+        self.assertTrue(build_manifest()["supplement"]["setup"])
 
     def test_no_action_offers_a_download_hedgerow_cannot_make(self):
         # 'pending' listed works with a Download button that routed to a scrape Royal Road

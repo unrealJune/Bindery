@@ -4,6 +4,10 @@ Everything here is gated on `capabilities.supplement`. A supplement is handed a 
 plugin fetched, so the suite plays the host: it uploads a base, asks for the supplement, and
 reads the same NDJSON stream a download answers with.
 
+With `supplement.setup`, the status and setup endpoints are checked for shape and for the
+rules that keep them safe: a book never set up is never registered, and a member cannot set
+one up.
+
 Without `--supplement-url` only the contract's edges are exercised — the manifest, the upload,
 and that a work the plugin cannot know is declined with `unchanged`. With it (and optionally
 `--supplement-base`, a real EPUB to upload), the suite runs one supplement end to end and
@@ -100,6 +104,8 @@ def supplement_manifest(ctx: Ctx) -> None:
             re.compile(pattern)
         except re.error as err:
             raise Fail(f"supplement.matches entry {pattern!r} does not compile: {err}")
+    if "setup" in block:
+        expect_type(block["setup"], bool, "supplement.setup")
     if not matches:
         ctx.note("supplement.matches is empty: applied only where a person turns it on")
     if ctx.manifest.get("matches") or ctx.caps.get("probe"):
@@ -190,3 +196,95 @@ def supplement_real(ctx: Ctx) -> None:
                        f"artifact {artifact['id']!r} does not match its declared sha256")
     finally:
         _cleanup(ctx, job_id)
+
+
+# ---------------------------------------------------------------- setup (§3.9)
+
+
+def _setting_up(ctx: Ctx) -> bool:
+    block = ctx.manifest.get("supplement")
+    return _supplementing(ctx) and isinstance(block, dict) and block.get("setup") is True
+
+
+FIELD_TYPES = {"string", "text", "bool", "int", "select", "url"}
+NO_SUCH_BOOK = "00000000-0000-4000-8000-00000000c0de"
+
+
+def _text(value, where: str) -> None:
+    expect_type(value, str, where)
+    expect(len(value) <= 200, f"{where} is longer than 200 characters")
+    expect("\n" not in value and "\r" not in value, f"{where} must be single-line")
+
+
+def _work(value, where: str) -> None:
+    expect_type(value, dict, where)
+    expect_type(value.get("id"), str, f"{where}.id")
+    expect(0 < len(value["id"]) <= 128, f"{where}.id must be 1–128 characters")
+    _text(value.get("title"), f"{where}.title")
+    if value.get("detail") is not None:
+        _text(value["detail"], f"{where}.detail")
+
+
+def _status(ctx: Ctx, body: dict):
+    return ctx.client.request("POST", "/bindery/v1/supplement/status", json_body=body, timeout=10,
+                              headers={"X-Bindery-User": "conformance-member", "X-Bindery-Role": "member"})
+
+
+@check("supplement.status", group="supplement", requires=_setting_up)
+def supplement_status(ctx: Ctx) -> None:
+    """status answers an unknown book with registered=false, candidates, and setup fields."""
+    resp = _status(ctx, {"book": NO_SUCH_BOOK, "urls": [NONSENSE_URL], "title": "Conformance Base", "authors": []})
+    expect_status(resp, 200)
+    body = resp.json()
+    expect_type(body, dict, "status response")
+    expect(body.get("registered") is False,
+           f"registered a book it was never set up for ({NONSENSE_URL}) — a title is never a match")
+    candidates = body.get("candidates", [])
+    expect_type(candidates, list, "candidates")
+    expect(len(candidates) <= 10, f"at most 10 candidates, got {len(candidates)}")
+    for index, candidate in enumerate(candidates):
+        _work(candidate, f"candidates[{index}]")
+    fields = body.get("fields", [])
+    expect_type(fields, list, "fields")
+    for index, field in enumerate(fields):
+        expect_type(field, dict, f"fields[{index}]")
+        expect(field.get("type") != "secret", f"fields[{index}] is a secret; setup fields are rendered back")
+        if field.get("type") not in FIELD_TYPES:
+            ctx.note(f"fields[{index}] has type {field.get('type')!r}, which the host will not render")
+    expect_type(body.get("values", {}), dict, "values")
+
+
+@check("supplement.status-malformed", group="supplement", requires=_setting_up)
+def supplement_status_malformed(ctx: Ctx) -> None:
+    """status without a urls array is rejected with an error envelope."""
+    resp = _status(ctx, {"book": NO_SUCH_BOOK, "urls": "nope"})
+    expect_status(resp, 400, 422)
+    expect_error_body(resp, "malformed status")
+
+
+@check("supplement.setup-admin-only", group="supplement", requires=_setting_up)
+def supplement_setup_admin_only(ctx: Ctx) -> None:
+    """setup changes every person's copy: a member is refused, and nothing is registered."""
+    resp = ctx.client.request("POST", "/bindery/v1/supplement/setup",
+                              json_body={"book": NO_SUCH_BOOK, "work": None, "urls": [NONSENSE_URL],
+                                         "title": "Conformance Base", "values": {}},
+                              headers={"X-Bindery-User": "conformance-member", "X-Bindery-Role": "member"},
+                              timeout=10)
+    if resp.status == 200:
+        raise Fail("setup succeeded for a member — it changes what every person's book is built from")
+    if resp.status != 403:
+        ctx.note(f"a member's setup was refused with {resp.status}; 403 is expected")
+    after = _status(ctx, {"book": NO_SUCH_BOOK, "urls": [NONSENSE_URL], "title": "Conformance Base"})
+    expect(after.json().get("registered") is False, "the refused setup registered the book anyway")
+
+
+@check("supplement.setup-unknown-work", group="supplement", requires=_setting_up)
+def supplement_setup_unknown_work(ctx: Ctx) -> None:
+    """setup onto a work the plugin does not hold is a 404 with the error envelope."""
+    resp = ctx.client.request("POST", "/bindery/v1/supplement/setup",
+                              json_body={"book": NO_SUCH_BOOK, "work": "conformance-no-such-work",
+                                         "urls": [NONSENSE_URL], "title": "Conformance Base", "values": {}},
+                              headers={"X-Bindery-User": "conformance-admin", "X-Bindery-Role": "admin"},
+                              timeout=10)
+    expect_status(resp, 404)
+    expect_error_body(resp, "setup onto an unknown work")

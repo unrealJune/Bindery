@@ -193,6 +193,79 @@ public sealed class PluginClient(
             entry, "/bindery/v1/supplement", "supplement", Protocol.Request.supplement(request), request.JobId,
             actingFor, onEvent, cancellationToken);
 
+    /// <summary>
+    /// Asks a supplement what it holds for a book and what setting it up needs (protocol
+    /// §3.9 setup). Read-only and meant to be cheap — the book page calls it while rendering —
+    /// so it gets a short timeout of its own, and any failure is the caller's "could not ask".
+    /// </summary>
+    public async Task<Protocol.SupplementStatus> SupplementStatusAsync(
+        PluginEntry entry,
+        Guid book,
+        IReadOnlyList<string> urls,
+        string title,
+        IReadOnlyList<string> authors,
+        Person viewer,
+        CancellationToken cancellationToken)
+    {
+        using var client = CreateClient(entry, RequestClient);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(StatusTimeout);
+
+        var payload = Protocol.Request.supplementStatus(book.ToString("D"), urls.ToFSharpList(), title, authors.ToFSharpList());
+        var body = await ReadBoundedStringAsync(
+            client,
+            HttpMethod.Post,
+            "/bindery/v1/supplement/status",
+            new StringContent(payload, Encoding.UTF8, "application/json"),
+            256 * 1024,
+            timeout.Token,
+            message => pseudonyms.Apply(message, entry.Name, viewer));
+
+        if (!Protocol.Setup.parseStatus(body).TryGet(out var status, out var error))
+        {
+            throw new PluginTransportException($"plugin '{entry.Name}' sent an unusable status response: {error}");
+        }
+
+        return status;
+    }
+
+    /// <summary>How long the book page waits for a supplement to say what it holds.</summary>
+    public static readonly TimeSpan StatusTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Registers a book with a supplement, or changes its setup (protocol §3.9). Admin-only by
+    /// contract: the caller checks, and the plugin is told the role so it can check too.
+    /// Returns the plugin's own words when it refuses — "that channel feeds another work" is
+    /// something the admin needs to read, not a transport error.
+    /// </summary>
+    public async Task<string?> SetUpSupplementAsync(
+        PluginEntry entry,
+        Protocol.SupplementSetup setup,
+        Person admin,
+        CancellationToken cancellationToken)
+    {
+        using var client = CreateClient(entry, RequestClient);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.ActionTimeout);
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/bindery/v1/supplement/setup")
+        {
+            Content = new StringContent(Protocol.Request.supplementSetup(setup), Encoding.UTF8, "application/json")
+        };
+        pseudonyms.Apply(request, entry.Name, admin);
+
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        var text = await SafeReadAsync(response, timeout.Token);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            return Protocol.Setup.refusal(text).OrNull()
+                   ?? $"{entry.Name} refused the setup ({(int)response.StatusCode})";
+        }
+
+        return Protocol.Setup.parseSetup(text).IsOk ? null : $"{entry.Name} did not confirm the setup";
+    }
+
     private async Task StreamJobAsync(
         PluginEntry entry,
         string path,

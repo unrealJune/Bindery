@@ -69,9 +69,9 @@ class StoreUrlTests(unittest.TestCase):
         self.store = Store(os.path.join(self.dir, "test.db"))
 
     def test_a_work_is_found_by_any_spelling_of_any_of_its_urls(self):
-        work = self.store.work_for_url("http://royalroad.com/fiction/140087/slug")
-        self.assertEqual(RR, work.source_url)
-        self.assertEqual(work.id, self.store.find_work_by_urls(["https://www.royalroad.com/fiction/140087"]).id)
+        # A work stored under a Royal Road key before Royal Road was dropped stays findable.
+        work = self.store.get_or_create_work(source_url=RR)
+        self.assertEqual(work.id, self.store.find_work_by_urls(["http://royalroad.com/fiction/140087/slug"]).id)
 
         self.store.add_urls(work.id, [MIRROR_TOC])
         self.assertEqual(work.id, self.store.find_work_by_urls(["http://hungryshedgerow.net/table-of-contents"]).id)

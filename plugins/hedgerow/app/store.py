@@ -11,6 +11,7 @@ holds: artifacts still travel to Bindery over HTTP, and nothing here is a shared
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import threading
@@ -81,6 +82,19 @@ CREATE TABLE IF NOT EXISTS chapters (
     first_seen    REAL NOT NULL,
     UNIQUE(work_id, chapter_key)
 );
+
+-- Each Discord EPUB the bot read for a work, so the next supplement can say in the book's
+-- fetch log what arrived and what it added. `reported` is set once a supplement has.
+CREATE TABLE IF NOT EXISTS ingests (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    work_id    INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    filename   TEXT NOT NULL DEFAULT '',
+    discord_ts REAL,
+    received   REAL NOT NULL,
+    chapters   INTEGER NOT NULL DEFAULT 0,   -- chapters in the file
+    added      TEXT NOT NULL DEFAULT '[]',   -- JSON: titles of the chapters it added
+    reported   REAL
+);
 """
 
 
@@ -94,6 +108,20 @@ class Work:
     author: str
     # The URL Bindery files the book under — what a change hint has to name (protocol 3.7).
     bindery_url: Optional[str] = None
+    # The Bindery book this work was set up for (protocol 3.9 setup), by its opaque id. How a
+    # handed-over book is recognised first, whatever URL it was fetched from.
+    bindery_book: Optional[str] = None
+
+
+@dataclass
+class Ingest:
+    id: int
+    work_id: int
+    filename: str
+    discord_ts: Optional[float]
+    received: float
+    chapters: int
+    added: list
 
 
 @dataclass
@@ -132,6 +160,8 @@ class Store:
             columns = {row["name"] for row in self._db.execute("PRAGMA table_info(works)")}
             if "bindery_url" not in columns:
                 self._db.execute("ALTER TABLE works ADD COLUMN bindery_url TEXT")
+            if "bindery_book" not in columns:
+                self._db.execute("ALTER TABLE works ADD COLUMN bindery_book TEXT")
             self._db.commit()
 
     # ------------------------------------------------------------ settings
@@ -225,7 +255,7 @@ class Store:
         return _work(row) if row else None
 
     def find_work_by_urls(self, candidates: Iterable[Optional[str]]) -> Optional[Work]:
-        """The work any of these URLs names — its Royal Road key, its mirror URL, or an alias.
+        """The work any of these URLs names — its mirror URL, a legacy key, or an alias.
 
         Compared normalized on both sides, so a stored mirror URL with a trailing slash and a
         handed-over one without are the same work. A title is never consulted: two serials can
@@ -249,18 +279,55 @@ class Store:
                     return _work(row)
         return None
 
+    def find_work_by_book(self, book: Optional[str]) -> Optional[Work]:
+        """The work a Bindery book was set up for, by the book's id (protocol 3.9 setup)."""
+        if not book:
+            return None
+        with self._lock:
+            row = self._db.execute("SELECT * FROM works WHERE bindery_book=?", (book,)).fetchone()
+        return _work(row) if row else None
+
+    def set_work_book(self, work_id: int, book: str) -> None:
+        """Set a work up for a Bindery book. A book is set up for one work: any other lets go.
+
+        That is the book's own setup being changed by the admin who opened its page, not one
+        work taking from another — the chapters stay with the work that ingested them.
+        """
+        with self._lock:
+            self._db.execute("UPDATE works SET bindery_book=NULL WHERE bindery_book=? AND id<>?",
+                             (book, work_id))
+            self._db.execute("UPDATE works SET bindery_book=? WHERE id=?", (book, work_id))
+            self._db.commit()
+
+    def create_work(self, *, title: str, author: str = "") -> Work:
+        """A new, empty work with no URL: one set up straight from a Bindery book."""
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT INTO works(source_url, hedgerow_url, source_id, title, author, created) "
+                "VALUES(NULL, NULL, NULL, ?, ?, ?)",
+                ((title or "Untitled").strip() or "Untitled", (author or "").strip(), time.time()),
+            )
+            self._db.commit()
+            work_id = cur.lastrowid
+        return self.get_work(int(work_id))  # type: ignore[return-value]
+
+    def channels_of(self, work_id: int) -> list[str]:
+        """The channels feeding a work, oldest binding first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT channel_id FROM channel_bindings WHERE work_id=? ORDER BY bound_at",
+                (work_id,)).fetchall()
+        return [r["channel_id"] for r in rows]
+
     def work_for_url(self, url: str) -> Work:
         """The work a posted or claimed URL names, created if new.
 
-        A Royal Road URL keys by its fiction id, a mirror URL by itself; anything else is an
-        alias of nothing yet, so it becomes a work of its own.
+        A mirror URL keys by itself; anything else is an alias of nothing yet, so it becomes a
+        work of its own.
         """
         existing = self.find_work_by_urls([url])
         if existing:
             return existing
-        rr = urls_module.royalroad_key(url)
-        if rr:
-            return self.get_or_create_work(source_url=rr)
         if urls_module.is_hedgerow(url):
             return self.get_or_create_work(hedgerow_url=urls_module.normalize(url))
         work = self.get_or_create_work(hedgerow_url=None)
@@ -271,11 +338,14 @@ class Store:
         """Record further URLs for a work. Returns the ones that were new.
 
         A URL already naming a *different* work is left with it — moving it would silently
-        merge two works' chapters, which is what `link` exists to make a person decide.
+        merge two works' chapters. That includes a work's own source and mirror columns, not
+        only the alias table: a mirror URL a channel was bound by is that work's.
         """
+        keys = [key for key in urls_module.all_normalized(candidates)
+                if (owner := self.find_work_by_urls([key])) is None or owner.id == work_id]
         added = []
         with self._lock:
-            for key in urls_module.all_normalized(candidates):
+            for key in keys:
                 cur = self._db.execute(
                     "INSERT INTO work_urls(url, work_id) VALUES(?, ?) ON CONFLICT(url) DO NOTHING",
                     (key, work_id))
@@ -309,6 +379,39 @@ class Store:
             cur = self._db.execute("DELETE FROM works WHERE id=?", (work_id,))
             self._db.commit()
             return cur.rowcount > 0
+
+    # ------------------------------------------------------------ ingests
+
+    def record_ingest(self, *, work_id: int, filename: str, discord_ts: Optional[float],
+                      chapters: int, added: list) -> None:
+        """Note a Discord EPUB the bot read for a work, whether or not it added anything."""
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO ingests(work_id, filename, discord_ts, received, chapters, added) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                (work_id, filename or "", discord_ts, time.time(), chapters,
+                 json.dumps([str(t) for t in added], ensure_ascii=False)),
+            )
+            self._db.commit()
+
+    def unreported_ingests(self, work_id: int) -> list[Ingest]:
+        """The EPUBs no supplement has told Bindery about yet, oldest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM ingests WHERE work_id=? AND reported IS NULL ORDER BY received, id",
+                (work_id,),
+            ).fetchall()
+        return [Ingest(id=r["id"], work_id=r["work_id"], filename=r["filename"],
+                       discord_ts=r["discord_ts"], received=r["received"],
+                       chapters=r["chapters"], added=_json_list(r["added"])) for r in rows]
+
+    def mark_ingests_reported(self, ids: list[int]) -> None:
+        if not ids:
+            return
+        with self._lock:
+            self._db.executemany("UPDATE ingests SET reported=? WHERE id=?",
+                                 [(time.time(), i) for i in ids])
+            self._db.commit()
 
     # ------------------------------------------------------------ bindings
 
@@ -501,6 +604,7 @@ def _work(row: sqlite3.Row) -> Work:
         title=row["title"],
         author=row["author"],
         bindery_url=row["bindery_url"] if "bindery_url" in row.keys() else None,
+        bindery_book=row["bindery_book"] if "bindery_book" in row.keys() else None,
     )
 
 
@@ -519,3 +623,11 @@ def _chapter(row: sqlite3.Row) -> Chapter:
         manual_order=row["manual_order"],
         first_seen=row["first_seen"],
     )
+
+
+def _json_list(raw: Optional[str]) -> list:
+    try:
+        value = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []

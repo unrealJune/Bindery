@@ -1,10 +1,11 @@
 """Which URLs name a work Hedgerow tracks, and how two spellings of one are told apart.
 
-Pure and offline. Hedgerow used to scrape Royal Road through FanFicFare, and leaned on
-FanFicFare's adapter table to normalize URLs. It downloads nothing now — the base book comes
-from whichever plugin Bindery routes the work to, and Hedgerow is handed it as a supplement
-(PLUGIN-PROTOCOL.md §3.9) — so normalizing is this module's job, and it must give the same
-answer FanFicFare did for the Royal Road URLs already stored as work keys.
+Pure and offline. Hedgerow downloads nothing — the base book comes from whichever plugin
+Bindery routes the work to, and Hedgerow is handed it as a supplement (PLUGIN-PROTOCOL.md
+§3.9) — and a book set up from its page is recognised by its id, so URLs are the fallback.
+
+Royal Road is no longer a source. Its URLs still collapse to one key in `normalize`, only so
+works stored under that key before it was dropped stay findable.
 """
 
 from __future__ import annotations
@@ -13,17 +14,12 @@ import re
 import urllib.parse
 from typing import Iterable, List, Optional
 
-# Royal Road fiction and chapter URLs, and the author's own mirror.
+# Legacy Royal Road keys (see the module note), and the author's own site.
 ROYALROAD_RE = re.compile(r"^https?://(www\.)?royalroad\.com/fiction/(\d+)", re.I)
 HEDGEROW_RE = re.compile(r"^https?://(www\.)?hungryshedgerow\.net([/?#]|$)", re.I)
 
-# Anywhere in a chat message: a Royal Road fiction or a mirror page, posted to bind a channel.
-IN_TEXT_RE = re.compile(
-    r"https?://(?:www\.)?(?:royalroad\.com/fiction/\d+|hungryshedgerow\.net)[^\s<>()]*", re.I)
-
-
-def is_royalroad(url: str) -> bool:
-    return bool(ROYALROAD_RE.match(url or ""))
+# Anywhere in a chat message: a page on the author's site, posted to bind a channel.
+IN_TEXT_RE = re.compile(r"https?://(?:www\.)?hungryshedgerow\.net[^\s<>()]*", re.I)
 
 
 def is_hedgerow(url: str) -> bool:
@@ -31,7 +27,7 @@ def is_hedgerow(url: str) -> bool:
 
 
 def claims(url: str) -> bool:
-    return is_royalroad(url) or is_hedgerow(url)
+    return is_hedgerow(url)
 
 
 def royalroad_key(url: str) -> Optional[str]:

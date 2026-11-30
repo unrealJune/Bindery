@@ -205,19 +205,19 @@ public sealed class SupplementTests(SupplementFixture fixture)
     }
 
     [Fact]
-    public async Task A_plain_refresh_with_nothing_new_leaves_a_supplemented_book_alone()
+    public async Task A_persons_refresh_of_a_supplemented_book_skips_known_updated()
     {
         Reset();
 
         var bookId = (await DownloadAsync(StubUrl(98))).BookId!.Value;
-        var hash = await EpubShaAsync(bookId);
 
         using var refresh = await fixture.Client.PostAsync($"/api/books/{bookId}/refresh", null);
         var job = await fixture.WaitForJobAsync((await refresh.Content.ReadFromJsonAsync<JsonElementJob>())!.Id);
 
-        // Same supplements as made the files, so asking the primary "anything new?" is fair.
-        Assert.Equal("unchanged", job.Status);
-        Assert.Equal(hash, await EpubShaAsync(bookId));
+        // Protocol §3.9: someone pressed Update because the supplement has news the primary
+        // cannot see. "Anything new since X?" would get "no" and keep it out.
+        Assert.Equal("succeeded", job.Status);
+        Assert.Null(fixture.Plugin.LastDownloadOptions?["knownUpdated"]);
     }
 
     [Fact]
@@ -268,19 +268,144 @@ public sealed class SupplementTests(SupplementFixture fixture)
     }
 
     [Fact]
-    public async Task The_book_page_offers_the_manual_override()
+    public async Task The_book_page_offers_setup_when_the_supplement_does_not_hold_the_book()
     {
+        Reset();
         var bookId = (await DownloadAsync(StubUrl(35))).BookId!.Value;
 
         var html = await fixture.Client.GetStringAsync($"/Book/{bookId}");
 
-        Assert.Contains("id=\"supplements\"", html);
+        Assert.Contains("id=\"built-from\"", html);
         Assert.Contains("Stub Supplement", html);
-        Assert.Contains("value=\"on\"", html);
-        Assert.Contains("does not recognise this book", html);
+        Assert.Contains("Not set up", html);
+        // The suggestion and the plugin's own setup field, rendered by the host.
+        Assert.Contains("Stub Work?", html);
+        Assert.Contains("name=\"field:channel\"", html);
+        // A secret setup field would be rendered back, so it never is.
+        Assert.DoesNotContain("field:token", html);
 
-        // The routing menu offers downloaders only.
+        // The routing menus offer downloaders only.
         Assert.DoesNotContain("<option value=\"addon\">", html);
+    }
+
+    [Fact]
+    public async Task Setting_a_book_up_registers_it_by_id_and_supplements_it_whatever_its_url()
+    {
+        Reset();
+        // Work 41 is outside the addon's patterns: only setup can make it apply.
+        var bookId = (await DownloadAsync(StubUrl(41))).BookId!.Value;
+        Assert.DoesNotContain(Addon.SupplementRequests, body => body["url"]!.GetValue<string>() == StubUrl(41));
+        await ForgetRecentJobsAsync(bookId);
+
+        using var posted = await PostBookFormAsync(fixture.Client, bookId, "SetUp", new()
+        {
+            ["plugin"] = "addon",
+            ["work"] = "w1",
+            ["field:channel"] = "c1",
+            ["field:token"] = "smuggled"
+        });
+        Assert.Equal(HttpStatusCode.Redirect, posted.StatusCode);
+
+        var setup = Assert.Single(Addon.SetupRequests, body => body["book"]!.GetValue<string>() == bookId.ToString("D"));
+        Assert.Equal("w1", setup["work"]!.GetValue<string>());
+        Assert.Equal("c1", setup["values"]!["channel"]!.GetValue<string>());
+        // Only the fields the plugin asked for go back to it.
+        Assert.Null(setup["values"]!["token"]);
+        Assert.Contains(StubUrl(41), setup["urls"]!.AsArray().Select(url => url!.GetValue<string>()));
+
+        Assert.Equal("on", (await SupplementsAsync(bookId)).Single(view => view.Plugin == "addon").Mode);
+
+        // The update it queued handed the book over by id, and the supplement added to it.
+        var job = await QueuedJobAsync(posted);
+        Assert.Equal("succeeded", job.Status);
+        Assert.Contains(Addon.SupplementRequests, body => body["book"]?.GetValue<string>() == bookId.ToString("D"));
+
+        var html = await fixture.Client.GetStringAsync($"/Book/{bookId}");
+        Assert.Contains("Stub Work", html);
+        Assert.Contains("Channel: #advance", html);
+        Assert.Contains("Edit setup", html);
+    }
+
+    [Fact]
+    public async Task A_supplement_may_name_a_book_it_was_set_up_for_by_id()
+    {
+        Reset();
+        var bookId = (await DownloadAsync(StubUrl(45))).BookId!.Value;
+
+        // Not set up: the id alone names nothing this supplement may refresh.
+        await ForgetRecentJobsAsync(bookId);
+        using (var refused = await NotifyAsync("addon", null, bookId.ToString("D")))
+        {
+            Assert.Equal(HttpStatusCode.OK, refused.StatusCode);
+        }
+
+        using (var posted = await PostBookFormAsync(fixture.Client, bookId, "SetUp", new() { ["plugin"] = "addon", ["work"] = "w1" }))
+        {
+            await QueuedJobAsync(posted);
+        }
+
+        await ForgetRecentJobsAsync(bookId);
+
+        using var accepted = await NotifyAsync("addon", null, bookId.ToString("D"));
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+
+        // The stub downloader cannot use the id: a stranger's id is still nobody's book.
+        await ForgetRecentJobsAsync(bookId);
+        using var stranger = await NotifyAsync("stub", null, bookId.ToString("D"));
+        Assert.NotEqual(HttpStatusCode.Accepted, stranger.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_member_cannot_set_a_book_up()
+    {
+        Reset();
+        var member = fixture.ClientFor("supplement-member");
+        using var enqueued = await member.PostAsJsonAsync("/api/downloads", new { url = StubUrl(42) });
+        var bookId = (await fixture.WaitForJobAsync((await enqueued.Content.ReadFromJsonAsync<JsonElementJob>())!.Id)).BookId!.Value;
+
+        var html = await member.GetStringAsync($"/Book/{bookId}");
+        Assert.Contains("Not set up", html);
+        Assert.DoesNotContain("handler=SetUp", html);
+
+        using var posted = await PostBookFormAsync(member, bookId, "SetUp", new() { ["plugin"] = "addon", ["work"] = "w1" });
+        Assert.NotEqual(HttpStatusCode.Redirect, posted.StatusCode);
+        Assert.DoesNotContain(Addon.SetupRequests, body => body["book"]!.GetValue<string>() == bookId.ToString("D"));
+    }
+
+    [Fact]
+    public async Task A_refused_setup_changes_nothing()
+    {
+        Reset();
+        var bookId = (await DownloadAsync(StubUrl(43))).BookId!.Value;
+
+        using var posted = await PostBookFormAsync(fixture.Client, bookId, "SetUp", new()
+        {
+            ["plugin"] = "addon", ["work"] = "", ["field:channel"] = "taken"
+        });
+
+        Assert.Equal(HttpStatusCode.Redirect, posted.StatusCode);
+        Assert.Contains($"/Book/{bookId}", posted.Headers.Location!.ToString());
+        Assert.False(Addon.Registered.ContainsKey(bookId.ToString("D")));
+        Assert.NotEqual("on", (await SupplementsAsync(bookId)).Single(view => view.Plugin == "addon").Mode);
+    }
+
+    [Fact]
+    public async Task A_supplement_that_does_not_answer_is_shown_as_not_responding()
+    {
+        Reset();
+        var bookId = (await DownloadAsync(StubUrl(44))).BookId!.Value;
+        Addon.FailStatus = true;
+
+        try
+        {
+            var html = await fixture.Client.GetStringAsync($"/Book/{bookId}");
+            Assert.Contains("Not responding", html);
+            Assert.DoesNotContain("handler=SetUp", html);
+        }
+        finally
+        {
+            Addon.FailStatus = false;
+        }
     }
 
     [Fact]
@@ -300,6 +425,41 @@ public sealed class SupplementTests(SupplementFixture fixture)
     {
         Addon.FailSupplements = false;
         Addon.DeclineSupplements = false;
+        Addon.FailStatus = false;
+    }
+
+    /// <summary>The job a book-page post queued, from the ledger link it redirected to, once finished.</summary>
+    private async Task<JsonElementJob> QueuedJobAsync(HttpResponseMessage posted)
+    {
+        var highlight = System.Text.RegularExpressions.Regex.Match(posted.Headers.Location?.ToString() ?? "", "highlight=([0-9a-f-]+)");
+        Assert.True(highlight.Success, $"nothing was queued: {posted.StatusCode} {posted.Headers.Location}");
+        return await fixture.WaitForJobAsync(Guid.Parse(highlight.Groups[1].Value));
+    }
+
+    /// <summary>Posts one of the book page's forms the way a browser would, antiforgery and all.</summary>
+    private static async Task<HttpResponseMessage> PostBookFormAsync(
+        HttpClient client, Guid bookId, string handler, Dictionary<string, string> fields)
+    {
+        using var page = await client.GetAsync($"/Book/{bookId}");
+        var html = await page.Content.ReadAsStringAsync();
+        var token = System.Text.RegularExpressions.Regex.Match(
+            html, "name=\"__RequestVerificationToken\" type=\"hidden\" value=\"([^\"]+)\"").Groups[1].Value;
+        // The client may already hold the antiforgery cookie, in which case none is re-issued.
+        var cookie = page.Headers.TryGetValues("Set-Cookie", out var cookies)
+            ? cookies.FirstOrDefault(header => header.StartsWith("bindery.antiforgery=", StringComparison.Ordinal))?.Split(';')[0]
+            : null;
+
+        fields["__RequestVerificationToken"] = token;
+        var post = new HttpRequestMessage(HttpMethod.Post, $"/Book/{bookId}?handler={handler}")
+        {
+            Content = new FormUrlEncodedContent(fields)
+        };
+        if (cookie is not null)
+        {
+            post.Headers.Add("Cookie", cookie);
+        }
+
+        return await client.SendAsync(post);
     }
 
     private async Task<JsonElementJob> DownloadAsync(string url)
@@ -322,12 +482,12 @@ public sealed class SupplementTests(SupplementFixture fixture)
     private async Task<List<SupplementPayload>> SupplementsAsync(Guid bookId) =>
         (await fixture.Client.GetFromJsonAsync<List<SupplementPayload>>($"/api/books/{bookId}/supplements"))!;
 
-    private async Task<HttpResponseMessage> NotifyAsync(string plugin, string sourceUrl)
+    private async Task<HttpResponseMessage> NotifyAsync(string plugin, string? sourceUrl, string? book = null)
     {
         var token = fixture.Services.GetRequiredService<PluginNotifyTokens>().For(plugin);
         using var request = new HttpRequestMessage(HttpMethod.Post, "/bindery/v1/notify")
         {
-            Content = JsonContent.Create(new { plugin, sourceUrl, reason = "test" })
+            Content = JsonContent.Create(new { plugin, sourceUrl, reason = "test", book })
         };
 
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);

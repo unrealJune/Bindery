@@ -7,13 +7,13 @@ fetches the serial through whichever plugin reads its site and hands the result 
 
 from __future__ import annotations
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
-# Books Hedgerow adds to automatically: Royal Road fiction pages and the author's own mirror.
+# Books Hedgerow may add to without being set up for them: the author's own site. Anything
+# else is set up from the book's page (protocol 3.9 setup), which is the normal way now.
 # Anchored, www optional, and the domain must be followed by a path/query boundary so
-# 'royalroad.com.evil' cannot match. Any other URL is the book page's "Always on" away.
+# 'hungryshedgerow.net.evil' cannot match.
 SUPPLEMENT_MATCHES = [
-    r"^https?://(www\.)?royalroad\.com/fiction/\d+[/?]?",
     r"^https?://(www\.)?hungryshedgerow\.net[/?]",
 ]
 
@@ -29,8 +29,8 @@ CONFIG = [
         "key": "discord_channels",
         "label": "Discord channel IDs",
         "type": "string",
-        "help": "Comma-separated channel IDs to watch. A Royal Road or hungryshedgerow.net URL "
-                "posted in a channel binds it to that work; EPUBs posted afterwards attach to it.",
+        "help": "Comma-separated channel IDs to watch. Which work each one feeds is chosen when "
+                "a book is set up with Hedgerow from its page in Bindery.",
         "placeholder": "112233445566778899, 998877665544332211",
     },
 ]
@@ -48,7 +48,7 @@ ADMIN_PATHS = [
     "/api/binding",
     "/api/chapter",
 ]
-ADMIN_ACTIONS = {"forget", "link"}
+ADMIN_ACTIONS = {"forget"}
 
 
 def is_admin_path(route: str) -> bool:
@@ -66,31 +66,6 @@ ACTIONS = [
         "output": {"kind": "list", "itemAction": "download"},
     },
     {
-        "name": "link",
-        "label": "Link a URL to a work",
-        "access": "admin",
-        "description": "Tell Hedgerow that a book fetched from another URL is a work it tracks — "
-                       "say, the mirror's table of contents for a work bound in Discord by its "
-                       "Royal Road URL. Books are matched by URL, never by title.",
-        "input": [
-            {
-                "key": "work",
-                "label": "URL the work is tracked by",
-                "type": "url",
-                "required": True,
-                "placeholder": "https://www.royalroad.com/fiction/12345",
-            },
-            {
-                "key": "url",
-                "label": "URL to link",
-                "type": "url",
-                "required": True,
-                "placeholder": "https://hungryshedgerow.net/table-of-contents/",
-            },
-        ],
-        "output": {"kind": "message"},
-    },
-    {
         "name": "forget",
         "label": "Forget a work",
         "access": "admin",
@@ -99,10 +74,10 @@ ACTIONS = [
         "input": [
             {
                 "key": "url",
-                "label": "Royal Road or hungryshedgerow URL",
+                "label": "URL the work is known by",
                 "type": "url",
                 "required": True,
-                "placeholder": "https://www.royalroad.com/fiction/12345",
+                "placeholder": "https://hungryshedgerow.net/table-of-contents/",
             }
         ],
         "output": {"kind": "message"},
@@ -126,7 +101,7 @@ def build_manifest() -> dict:
         "name": "hedgerow",
         "displayName": "Hedgerow",
         "version": VERSION,
-        "homepage": "https://www.royalroad.com/",
+        "homepage": "https://hungryshedgerow.net/",
         "description": "Adds Discord advance-copy chapters to a web serial another plugin "
                        "downloaded, merged into a single, correctly ordered book.",
         # Claims no downloads: the serial is fetched by whichever plugin reads its site.
@@ -146,7 +121,7 @@ def build_manifest() -> dict:
             # something to say between requests.
             "notify": True,
         },
-        "supplement": {"matches": SUPPLEMENT_MATCHES},
+        "supplement": {"matches": SUPPLEMENT_MATCHES, "setup": True},
         "config": CONFIG,
         "actions": ACTIONS,
         "ui": UI,

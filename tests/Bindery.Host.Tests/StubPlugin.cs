@@ -127,6 +127,15 @@ public sealed class StubPlugin : IAsyncDisposable
     /// <summary>The SHA-256 of each uploaded base, by job id, as the stub computed it.</summary>
     public ConcurrentDictionary<string, string> BaseHashes { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Every setup request body (protocol §3.9 setup), in order.</summary>
+    public ConcurrentQueue<JsonObject> SetupRequests { get; } = new();
+
+    /// <summary>Book ids a setup registered; a supplement adds to these whatever their URL.</summary>
+    public ConcurrentDictionary<string, string> Registered { get; } = new();
+
+    /// <summary>Answer status with a 500, as a plugin that is down.</summary>
+    public bool FailStatus { get; set; }
+
     /// <summary>The bytes of the last book this supplement returned.</summary>
     public byte[]? LastSupplemented { get; private set; }
 
@@ -199,6 +208,78 @@ public sealed class StubPlugin : IAsyncDisposable
         });
 
         app.MapPost("/bindery/v1/supplement", (HttpContext context) => plugin!.SupplementAsync(context));
+
+        // Protocol §3.9 setup. One work, "w1", which any book can be attached to.
+        app.MapPost("/bindery/v1/supplement/status", async (HttpContext context) =>
+        {
+            var body = await ReadJsonAsync(context) as JsonObject;
+
+            if (plugin!.FailStatus)
+            {
+                return Results.StatusCode(500);
+            }
+
+            if (body?["urls"] is not JsonArray)
+            {
+                return Results.Json(new { error = new { code = "internal", message = "urls is required" } }, statusCode: 422);
+            }
+
+            var book = body["book"]?.GetValue<string>() ?? string.Empty;
+            var fields = new object[]
+            {
+                new
+                {
+                    key = "channel", label = "Channel", type = "select",
+                    options = new[] { new { value = "", label = "None" }, new { value = "c1", label = "#advance" } }
+                },
+                new { key = "token", label = "Never shown", type = "secret" }
+            };
+
+            return plugin.Registered.TryGetValue(book, out var channel)
+                ? Results.Json(new
+                {
+                    registered = true,
+                    work = new { id = "w1", title = "Stub Work", detail = "2 chapters from the stub" },
+                    fields,
+                    values = new Dictionary<string, string> { ["channel"] = channel }
+                })
+                : Results.Json(new
+                {
+                    registered = false,
+                    work = (object?)null,
+                    candidates = new[] { new { id = "w1", title = "Stub Work", detail = "2 chapters from the stub" } },
+                    fields,
+                    values = new Dictionary<string, string>()
+                });
+        });
+
+        app.MapPost("/bindery/v1/supplement/setup", async (HttpContext context) =>
+        {
+            var body = await ReadJsonAsync(context) as JsonObject;
+            plugin!.SetupRequests.Enqueue((JsonObject)body!.DeepClone());
+
+            if (context.Request.Headers["X-Bindery-Role"].ToString() != "admin")
+            {
+                return Results.Json(new { error = new { code = "auth_required", message = "only an admin can set this up" } }, statusCode: 403);
+            }
+
+            var work = body["work"]?.GetValue<string>();
+
+            if (work is not null && work != "w1")
+            {
+                return Results.Json(new { error = new { code = "not_found", message = "no work " + work } }, statusCode: 404);
+            }
+
+            var channel = body["values"]?["channel"]?.GetValue<string>() ?? string.Empty;
+
+            if (channel == "taken")
+            {
+                return Results.Json(new { error = new { code = "internal", message = "that channel feeds another work" } }, statusCode: 409);
+            }
+
+            plugin.Registered[body["book"]!.GetValue<string>()] = channel;
+            return Results.Json(new { registered = true, work = new { id = "w1", title = "Stub Work" } });
+        });
 
         app.MapPost("/bindery/v1/probe", async (HttpContext context) =>
         {
@@ -447,7 +528,9 @@ public sealed class StubPlugin : IAsyncDisposable
             return;
         }
 
-        if (DeclineSupplements || !sourceUrl.StartsWith("https://stub.invalid/works/", StringComparison.Ordinal))
+        var registered = body["book"]?.GetValue<string>() is { } bookId && Registered.ContainsKey(bookId);
+
+        if (DeclineSupplements || (!registered && !sourceUrl.StartsWith("https://stub.invalid/works/", StringComparison.Ordinal)))
         {
             await EmitAsync(new { @event = "log", level = "info", message = "not a work this supplement holds" });
             await EmitAsync(new { @event = "result", status = "unchanged" });
@@ -697,7 +780,7 @@ public sealed class StubPlugin : IAsyncDisposable
             "matches": [],
             "formats": ["epub"],
             "capabilities": { "supplement": true, "notify": true },
-            "supplement": { "matches": ["^https?://stub\\.invalid/works/9\\d$"] }
+            "supplement": { "matches": ["^https?://stub\\.invalid/works/9\\d$"], "setup": true }
           }
           """;
 
