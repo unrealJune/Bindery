@@ -628,13 +628,35 @@ public sealed class CirculationTests(BinderyFixture fixture)
             var job = await fixture.WaitForJobAsync(created!.Id, TimeSpan.FromSeconds(60));
             Assert.Equal("failed", job.Status);
 
-            using var scope = fixture.CreateScope();
-            var rows = await NotificationsAsync(scope, "works/9031");
+            // The job is saved as failed before its notification is enqueued (FailAsync), so a
+            // read straight after seeing "failed" can land between the two. Wait for it.
+            var rows = await EventuallyAsync(async () =>
+            {
+                using var scope = fixture.CreateScope();
+                return await NotificationsAsync(scope, "works/9031");
+            });
             Assert.Equal(NotificationCategories.DownloadFailed, Assert.Single(rows).Category);
         }
         finally
         {
             fixture.Plugin.FailDownloads = false;
+        }
+    }
+
+    private static async Task<List<T>> EventuallyAsync<T>(Func<Task<List<T>>> read)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+
+        while (true)
+        {
+            var found = await read();
+
+            if (found.Count > 0 || DateTimeOffset.UtcNow > deadline)
+            {
+                return found;
+            }
+
+            await Task.Delay(50);
         }
     }
 }
