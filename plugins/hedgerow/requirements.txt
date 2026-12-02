@@ -6,5 +6,5 @@ discord.py==2.7.1
 # this is inert there — it is here so that bumping the base image does not break the bot.
 audioop-lts>=0.2.2; python_version >= "3.13"
 fastapi==0.165.0
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 python-multipart==0.0.34
