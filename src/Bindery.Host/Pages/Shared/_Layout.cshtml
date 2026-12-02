@@ -19,6 +19,16 @@
     <meta name="theme-color" content="#0a161e" media="(prefers-color-scheme: dark)" />
     <title>@ViewData["Title"] · Bindery</title>
     @*
+        The wordmark's flip-dot "B". `sizes` on the .ico keeps Chrome from preferring it
+        over the SVG. Home-screen installs read the manifest, and iOS the touch icon and the
+        app title — without that, it names the icon after whichever page's <title> it was on.
+    *@
+    <link rel="icon" href="~/favicon.ico" sizes="32x32" asp-append-version="true" />
+    <link rel="icon" href="~/favicon.svg" type="image/svg+xml" asp-append-version="true" />
+    <link rel="apple-touch-icon" href="~/apple-touch-icon.png" asp-append-version="true" />
+    <link rel="manifest" href="~/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-title" content="Bindery" />
+    @*
         htmx injects a <style> element for its indicator classes unless told not to, and the
         CSP's `style-src 'self'` blocks it — the browser logs a violation on every page. The
         styles it would have written are in bindery.css instead.
