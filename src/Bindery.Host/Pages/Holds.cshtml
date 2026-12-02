@@ -37,7 +37,7 @@ else
             }
             else if (account.NextAttemptAt is { } next)
             {
-                <span>Next try @next.ToLocalTime().ToString("ddd HH:mm").</span>
+                <span>Next try @LocalTime.Clock(next).</span>
             }
         </p>
     }
@@ -45,7 +45,7 @@ else
     <p class="sync-line">
         @foreach (var account in Model.Accounts)
         {
-            <span>@account.LibraryName — @(account.LastSyncedAt is { } at ? $"checked {at.ToLocalTime():ddd HH:mm}" : "not yet checked")</span>
+            <span>@account.LibraryName — @if (account.LastSyncedAt is { } at) { <text>checked @LocalTime.Clock(at)</text> } else { <text>not yet checked</text> }</span>
         }
     </p>
 
@@ -134,7 +134,7 @@ else
                             <h3 class="catalog-title">@item.Title</h3>
                             <p class="hold-detail">
                                 <strong>@CirculationStateText.Label(item.State)</strong>
-                                <span>@item.StateChangedAt.ToLocalTime().ToString("ddd d MMM") · @item.Account.LibraryName</span>
+                                <span>@LocalTime.Day(item.StateChangedAt) · @item.Account.LibraryName</span>
                             </p>
                             @if (item.Events.FirstOrDefault() is { } last)
                             {

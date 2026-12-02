@@ -343,6 +343,11 @@ public sealed class CirculationTests(BinderyFixture fixture)
             var holds = await fixture.Client.GetStringAsync("/holds");
             Assert.Contains("Fix this card", holds);
             Assert.Contains("Next try", holds);
+
+            // The server cannot know the viewer's zone: it hands the instant to the browser and
+            // labels its own fallback UTC rather than presenting it as local.
+            Assert.Matches("""<time [^>]*data-local="clock"[^>]*>\w{3} \d\d:\d\d UTC</time>""", holds);
+            Assert.Contains($"datetime=\"{retrying.NextAttemptAt!.Value.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss'Z'}\"", holds);
         }
         finally
         {
