@@ -149,15 +149,10 @@ updates:
     labels:
       - dependencies
       - docker
-    ignore:
-      # Bindery's runtime is `aspnet` with no interpreter in it and must stay on the
-      # same line as TargetFramework. Dependabot names these images without the
-      # registry ("dotnet/aspnet"), so both spellings are listed: the registry-qualified
-      # one alone did not stop the 11.0 proposals.
-      - dependency-name: dotnet/*
-        update-types: ['version-update:semver-major']
-      - dependency-name: mcr.microsoft.com/dotnet/*
-        update-types: ['version-update:semver-major']
+    # Major bumps of the .NET images are proposed like any other. On their own they
+    # fail CI, because the image and TargetFramework must be on the same line; the
+    # proposal is the prompt to move Directory.Build.props, global.json, CI's SDK and
+    # the framework-versioned packages in the same pull request.
 
   - package-ecosystem: docker
     directory: /plugins/fanficfare
