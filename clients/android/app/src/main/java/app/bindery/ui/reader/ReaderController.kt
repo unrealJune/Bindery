@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -63,6 +64,11 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         private set
 
     val view: WebView = WebView(context).apply {
+        // WebView reads its own layout params, not the size it is given: with anything but
+        // MATCH_PARENT it lays the page out as if the viewport had no height, `100vh` is
+        // zero, and a paginated chapter comes out one line to a page. Compose's AndroidView
+        // does not set these, so they are set here.
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         this.settings.javaScriptEnabled = true
         this.settings.allowFileAccess = false
         this.settings.allowContentAccess = false
