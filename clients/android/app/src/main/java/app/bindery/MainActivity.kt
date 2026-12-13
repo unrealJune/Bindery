@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
                         null -> Box(Modifier.fillMaxSize())
                         else -> {
                             val nav = rememberNavController()
+                            var tag by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
                             val request = pairRequest
 
                             LaunchedEffect(request) {
@@ -79,10 +80,17 @@ class MainActivity : ComponentActivity() {
                                         onDetails = { nav.navigate("book/$it") },
                                         onSettings = { nav.navigate("settings") },
                                         onPair = { nav.navigate("pair") },
+                                        tag = tag,
+                                        onTag = { tag = it },
                                     )
                                 }
                                 composable("book/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
-                                    BookScreen(onBack = { nav.popBackStack() }, onRead = { nav.navigate("reader/$it") })
+                                    BookScreen(
+                                        onBack = { nav.popBackStack() },
+                                        onRead = { nav.navigate("reader/$it") },
+                                        // A tag on a book is a way back to the shelf, narrowed to it.
+                                        onTag = { tag = it; nav.popBackStack("library", inclusive = false) },
+                                    )
                                 }
                                 composable("reader/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
                                     ReaderScreen(onBack = { nav.popBackStack() })

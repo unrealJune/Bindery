@@ -95,11 +95,11 @@ class BookViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMode
 }
 
 @Composable
-fun BookScreen(onBack: () -> Unit, onRead: (String) -> Unit, model: BookViewModel = viewModel()) {
+fun BookScreen(onBack: () -> Unit, onRead: (String) -> Unit, onTag: (String) -> Unit = {}, model: BookViewModel = viewModel()) {
     val item by model.book.collectAsStateWithLifecycle()
     val downloads by model.downloads.collectAsStateWithLifecycle()
 
-    BookContent(item, item?.let { downloads[it.book.id] }, onBack, onRead, model::download, model::removeDownload)
+    BookContent(item, item?.let { downloads[it.book.id] }, onBack, onRead, model::download, model::removeDownload, onTag)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalLayoutApi::class)
@@ -111,6 +111,7 @@ fun BookContent(
     onRead: (String) -> Unit,
     onDownload: () -> Unit,
     onRemove: () -> Unit,
+    onTag: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scheme = MaterialTheme.colorScheme
@@ -228,7 +229,7 @@ fun BookContent(
             if (book.tags.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     book.tags.take(24).forEach { tag ->
-                        Surface(color = scheme.surfaceContainerHigh, shape = CircleShape) {
+                        Surface(onClick = { onTag(tag) }, color = scheme.surfaceContainerHigh, shape = CircleShape) {
                             Text(tag, style = type.labelLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp))
                         }
                     }
