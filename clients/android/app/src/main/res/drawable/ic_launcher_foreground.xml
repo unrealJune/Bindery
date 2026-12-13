@@ -1,0 +1,16 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- An open book: two pages meeting at a spine. -->
+    <path
+        android:fillColor="#FFF8EFE4"
+        android:pathData="M30,38c8,-3 16,-2 22,3v32c-6,-5 -14,-6 -22,-3z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M78,38c-8,-3 -16,-2 -22,3v32c6,-5 14,-6 22,-3z" />
+    <path
+        android:fillColor="#FFF8EFE4"
+        android:pathData="M52,41h4v32h-4z" />
+</vector>

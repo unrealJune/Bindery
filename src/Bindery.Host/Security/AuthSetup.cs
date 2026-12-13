@@ -268,7 +268,10 @@ public static class AuthSetup
     /// covers, and the OpenSearch descriptor alike.
     /// </remarks>
     private static bool IsCatalogRequest(HttpRequest request) =>
-        request.Path.StartsWithSegments(OpdsUrls.AtomPrefix);
+        request.Path.StartsWithSegments(OpdsUrls.AtomPrefix)
+        // The client API is a device's interface as much as OPDS is: an app with a revoked
+        // token needs a 401 it can act on, not a sign-in page it will fail to parse.
+        || request.Path.StartsWithSegments(Endpoints.ClientApiEndpoints.Prefix);
 
     private static bool IsAllowed(ClaimsPrincipal principal, AuthOptions auth)
     {

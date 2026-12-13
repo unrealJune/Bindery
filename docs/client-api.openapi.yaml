@@ -1,0 +1,287 @@
+openapi: 3.1.0
+info:
+  title: Bindery Client API
+  version: "1.0"
+  description: >
+    The contract between a Bindery server and a native reading app. The prose in
+    CLIENT-API.md is normative; this file is the same contract in a form a code
+    generator can read. Unknown members must be ignored by both sides.
+servers:
+  - url: "{server}/client/v1"
+    variables:
+      server:
+        default: https://books.example.com
+security:
+  - deviceToken: []
+paths:
+  /:
+    get:
+      operationId: getSession
+      summary: The server and the session
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /library:
+    get:
+      operationId: getLibrary
+      summary: Has anything on the shelf changed?
+      parameters:
+        - in: header
+          name: If-None-Match
+          schema: { type: string }
+      responses:
+        "200":
+          description: The shelf's current revision
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Library" }
+        "304": { description: Unchanged since the presented revision }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /books:
+    get:
+      operationId: listBooks
+      summary: One page of the shelf, ordered by sort title then id
+      parameters:
+        - { in: query, name: page, schema: { type: integer, minimum: 0, default: 0 } }
+        - { in: query, name: size, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BookPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /books/{id}:
+    parameters:
+      - $ref: "#/components/parameters/BookId"
+    get:
+      operationId: getBook
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /books/{id}/files/{format}:
+    parameters:
+      - $ref: "#/components/parameters/BookId"
+      - { in: path, name: format, required: true, schema: { type: string, examples: [epub] } }
+    get:
+      operationId: getBookFile
+      summary: The file's bytes. Supports Range, ETag and Last-Modified.
+      responses:
+        "200":
+          description: The whole file
+          content: { application/epub+zip: { schema: { type: string, format: binary } } }
+        "206": { description: The requested range }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /books/{id}/cover:
+    parameters:
+      - $ref: "#/components/parameters/BookId"
+    get:
+      operationId: getBookCover
+      responses:
+        "200":
+          description: The cover as stored
+          content: { image/*: { schema: { type: string, format: binary } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /progress:
+    get:
+      operationId: listProgress
+      summary: The most recent position for every book that has one
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Position" }
+  /books/{id}/progress:
+    parameters:
+      - $ref: "#/components/parameters/BookId"
+    get:
+      operationId: getProgress
+      responses:
+        "200":
+          description: The most recent position among the person's devices
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Position" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      operationId: putProgress
+      summary: Store this device's position; newest readAt wins
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PositionWrite" }
+      responses:
+        "200":
+          description: The book's most recent position after the write
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Position" }
+        "400":
+          description: The locator is missing or out of range
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+components:
+  securitySchemes:
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: A device token issued under Readers in the web interface.
+  parameters:
+    BookId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+  responses:
+    Unauthorized:
+      description: The token is unknown or revoked. Stop syncing and ask to be paired again.
+    NotFound:
+      description: Not on the caller's shelf (whether or not it exists)
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string }
+        message: { type: string }
+    Session:
+      type: object
+      required: [api, server, account, device, capabilities]
+      properties:
+        api:
+          type: object
+          required: [version]
+          properties:
+            version: { type: string, examples: ["1.0"] }
+        server:
+          type: object
+          required: [name, version]
+          properties:
+            name: { type: string }
+            version: { type: string }
+        account:
+          type: object
+          properties:
+            displayName: { type: [string, "null"] }
+        device: { $ref: "#/components/schemas/Device" }
+        capabilities:
+          type: array
+          items: { type: string }
+    Device:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: [string, "null"] }
+    Library:
+      type: object
+      required: [revision, bookCount]
+      properties:
+        revision: { type: string, description: Opaque. Changes whenever the shelf does. }
+        bookCount: { type: integer }
+    BookPage:
+      type: object
+      required: [revision, total, page, pageCount, items]
+      properties:
+        revision: { type: string, description: If this differs between pages, restart from page 0. }
+        total: { type: integer }
+        page: { type: integer }
+        pageCount: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Book" }
+    Book:
+      type: object
+      required: [id, revision, title, sortTitle, authors, tags, addedAt, updatedAt, files]
+      properties:
+        id: { type: string, format: uuid }
+        revision: { type: string }
+        title: { type: string }
+        sortTitle: { type: string }
+        authors: { type: array, items: { type: string } }
+        series:
+          type: [object, "null"]
+          required: [name]
+          properties:
+            name: { type: string }
+            index: { type: [number, "null"] }
+        summary: { type: [string, "null"] }
+        language: { type: [string, "null"] }
+        tags: { type: array, items: { type: string } }
+        chapters: { type: [integer, "null"] }
+        published: { type: [string, "null"], format: date-time }
+        addedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        source:
+          type: [object, "null"]
+          required: [url]
+          properties:
+            url: { type: string }
+            plugin: { type: [string, "null"] }
+        cover:
+          type: [object, "null"]
+          required: [href]
+          properties:
+            href: { type: string }
+        files:
+          type: array
+          items: { $ref: "#/components/schemas/BookFile" }
+    BookFile:
+      type: object
+      required: [format, contentType, sizeBytes, sha256, href]
+      properties:
+        format: { type: string }
+        contentType: { type: string }
+        sizeBytes: { type: integer, format: int64 }
+        sha256: { type: string, description: Lowercase hex. The file's identity. }
+        href: { type: string }
+    Locator:
+      type: object
+      required: [spineIndex, progression, totalProgression]
+      properties:
+        href: { type: [string, "null"], maxLength: 400 }
+        spineIndex: { type: integer, minimum: 0 }
+        progression: { type: number, minimum: 0, maximum: 1 }
+        totalProgression: { type: number, minimum: 0, maximum: 1 }
+    PositionWrite:
+      type: object
+      required: [locator]
+      properties:
+        locator: { $ref: "#/components/schemas/Locator" }
+        readAt: { type: string, format: date-time, description: When the reading happened. Defaults to now. }
+    Position:
+      type: object
+      required: [bookId, readAt, device, mine]
+      properties:
+        bookId: { type: string, format: uuid }
+        locator:
+          oneOf:
+            - $ref: "#/components/schemas/Locator"
+            - type: "null"
+        percentage: { type: [number, "null"] }
+        readAt: { type: string, format: date-time }
+        device: { $ref: "#/components/schemas/Device" }
+        mine: { type: boolean }

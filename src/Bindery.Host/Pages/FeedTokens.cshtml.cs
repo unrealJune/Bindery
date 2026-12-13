@@ -21,6 +21,15 @@ public sealed class FeedTokensModel(FeedTokenService tokens) : PageModel
 
     public string? IssuedName { get; private set; }
 
+    /// <summary>
+    /// The pairing link of docs/CLIENT-API.md §2.1: this server's address and the token just
+    /// issued, for the native app to pick up. Only ever built from a secret that is on the
+    /// page already, and gone with it.
+    /// </summary>
+    public string? PairingLink => IssuedSecret is null
+        ? null
+        : $"bindery://pair?server={Uri.EscapeDataString($"{Request.Scheme}://{Request.Host}{Request.PathBase}")}&token={Uri.EscapeDataString(IssuedSecret)}";
+
     public async Task OnGetAsync(CancellationToken cancellationToken)
     {
         IssuedSecret = TempData["IssuedSecret"] as string;

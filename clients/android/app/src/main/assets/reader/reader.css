@@ -1,0 +1,111 @@
+/* Bindery reader: laid over the book's own stylesheet. Everything here is !important
+   because a book's CSS was written for a different screen and does not get a vote on
+   the things a reader chose: colours, margins, and the page. */
+
+html {
+  background: var(--b-bg) !important;
+  color: var(--b-fg) !important;
+  -webkit-text-size-adjust: none;
+  overflow-wrap: break-word;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background: transparent !important;
+  color: var(--b-fg) !important;
+}
+
+/* Hidden until the first page is placed, so a chapter never flashes its beginning before
+   jumping to where the reader was. */
+html:not(.b-ready) body { opacity: 0; }
+
+body * {
+  color: inherit !important;
+  background-color: transparent !important;
+  border-color: currentColor !important;
+}
+
+a[href], a[href] * { color: var(--b-link) !important; }
+::selection { background: var(--b-selection); }
+
+img, svg, video, canvas { max-width: 100% !important; height: auto; }
+table, pre, figure { max-width: 100%; break-inside: avoid; }
+pre { white-space: pre-wrap; }
+p, li, blockquote { orphans: 2; widows: 2; }
+h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+
+/* ---- paginated: one column the width of the screen, the rest off to the right ---- */
+
+html.b-paged {
+  width: 100vw !important;
+  height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+html.b-paged body {
+  position: static !important;
+  box-sizing: border-box !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: var(--b-top) var(--b-margin) var(--b-bottom) var(--b-margin) !important;
+  column-width: calc(100vw - 2 * var(--b-margin)) !important;
+  column-gap: calc(2 * var(--b-margin)) !important;
+  column-fill: auto !important;
+  overflow: visible !important;
+  will-change: transform;
+}
+
+html.b-paged img, html.b-paged svg, html.b-paged video {
+  max-height: calc(100vh - var(--b-top) - var(--b-bottom)) !important;
+  object-fit: contain;
+  break-inside: avoid;
+}
+
+/* ---- scrolling: the chapter as one long page ---- */
+
+html.b-scroll body {
+  box-sizing: border-box !important;
+  max-width: 44em !important;
+  margin: 0 auto !important;
+  padding: calc(var(--b-top) + 8px) var(--b-margin) calc(var(--b-bottom) + 24px) var(--b-margin) !important;
+}
+
+.b-chapter-nav {
+  display: flex;
+  gap: 12px;
+  margin: 48px 0 8px;
+  font-family: sans-serif !important;
+}
+
+.b-chapter-nav button {
+  flex: 1;
+  padding: 16px;
+  border: 0 !important;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--b-bg) !important;
+  background-color: var(--b-link) !important;
+}
+
+/* ---- the reader's typography choices ---- */
+
+html.b-font body, html.b-font body *:not(pre):not(code):not(kbd):not(samp) {
+  font-family: var(--b-font) !important;
+}
+
+html.b-lh body, html.b-lh p, html.b-lh li, html.b-lh blockquote, html.b-lh dd, html.b-lh div {
+  line-height: var(--b-lh) !important;
+}
+
+html.b-justify p {
+  text-align: justify !important;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+}

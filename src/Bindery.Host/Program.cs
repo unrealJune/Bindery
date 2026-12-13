@@ -79,6 +79,7 @@ builder.Services.AddScoped<PluginActionService>();
 builder.Services.AddSingleton<LibraryStore>();
 builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddScoped<CatalogService>();
+builder.Services.AddScoped<ClientShelf>();
 builder.Services.AddScoped<ReadProgressService>();
 builder.Services.AddScoped<DownloadService>();
 builder.Services.AddScoped<UpdateHealth>();
@@ -180,6 +181,7 @@ app.UseAuthorization();
 app.MapRazorPages();
 app.MapOpds();
 app.MapApi();
+app.MapClientApi();
 app.MapPluginNotify();
 app.MapPluginUi();
 

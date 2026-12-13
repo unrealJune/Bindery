@@ -381,7 +381,7 @@ public static class OpdsEndpoints
 
     // ------------------------------------------------------------ files
 
-    private static async Task<IResult> DownloadAsync(
+    internal static async Task<IResult> DownloadAsync(
         Guid id,
         string format,
         ClaimsPrincipal user,
@@ -424,7 +424,7 @@ public static class OpdsEndpoints
             enableRangeProcessing: true);
     }
 
-    private static async Task<IResult> ImageAsync(
+    internal static async Task<IResult> ImageAsync(
         Guid id,
         ClaimsPrincipal user,
         CatalogService catalog,
@@ -509,17 +509,7 @@ public static class OpdsEndpoints
     /// gets a stable stand-in derived from the person — one per person, never one shared
     /// by everyone signed in, which would let two people read each other's place.
     /// </summary>
-    private static Guid TokenIdOf(ClaimsPrincipal user)
-    {
-        if (Guid.TryParse(user.FindFirstValue(BinderyClaims.TokenId), out var tokenId))
-        {
-            return tokenId;
-        }
-
-        var digest = System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes("bindery:session-progress:" + Identity.SubjectOf(user)));
-        return new Guid(digest.AsSpan(0, 16));
-    }
+    private static Guid TokenIdOf(ClaimsPrincipal user) => ReadProgressService.TokenIdOf(user);
 
     private static async Task<IResult> ProgressPutAsync(
         ProgressPayload payload,

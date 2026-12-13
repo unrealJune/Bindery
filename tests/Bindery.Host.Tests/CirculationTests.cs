@@ -564,9 +564,17 @@ public sealed class CirculationTests(BinderyFixture fixture)
         SetHolds(card, new { id = "h1", itemId = "bib-5", title, medium = "digital", state = "ready" });
         await circulation.SyncAsync(account, CancellationToken.None);
 
-        await fixture.Services.GetRequiredService<NotificationWorker>().DrainAsync(CancellationToken.None);
-
+        // A pass takes one batch, oldest first, and the outbox is shared with every test
+        // that ran before this one: keep going until these have had their turn.
+        var worker = fixture.Services.GetRequiredService<NotificationWorker>();
         var rows = await NotificationsAsync(scope, title);
+
+        for (var pass = 0; pass < 40 && rows.Any(n => n.Status == NotificationStatus.Pending); pass++)
+        {
+            await worker.DrainAsync(CancellationToken.None);
+            rows = await NotificationsAsync(scope, title);
+        }
+
         Assert.Equal(NotificationStatus.Suppressed, rows.Single(n => n.Category == "hold-in-transit").Status);
         Assert.Equal(NotificationStatus.Sent, rows.Single(n => n.Category == "hold-ready").Status);
 

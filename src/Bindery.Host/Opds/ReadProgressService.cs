@@ -1,4 +1,8 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Bindery.Host.Data;
+using Bindery.Host.Security;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bindery.Host.Opds;
@@ -75,4 +79,105 @@ public sealed class ReadProgressService(BinderyDbContext db)
         await db.SaveChangesAsync(cancellationToken);
         return row;
     }
+
+    // ------------------------------------------------------------ across a person's devices
+    // The client API (docs/CLIENT-API.md §4): each device still writes only its own row,
+    // but a read answers with the newest row among every device the person has.
+
+    /// <summary>
+    /// The token that authenticated the request. A browser session has no token row, so it
+    /// gets a stable stand-in derived from the person — one per person, never one shared
+    /// by everyone signed in, which would let two people read each other's place.
+    /// </summary>
+    public static Guid TokenIdOf(ClaimsPrincipal user) =>
+        Guid.TryParse(user.FindFirstValue(BinderyClaims.TokenId), out var tokenId)
+            ? tokenId
+            : SessionTokenId(Identity.SubjectOf(user));
+
+    public static Guid SessionTokenId(string subject)
+    {
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes("bindery:session-progress:" + subject));
+        return new Guid(digest.AsSpan(0, 16));
+    }
+
+    /// <summary>A position together with the name of the device token that wrote it.</summary>
+    public sealed record DevicePosition(ReadProgressEntity Row, string? TokenName);
+
+    /// <summary>The newest position for each book on <paramref name="owner"/>'s shelf that has one.</summary>
+    public async Task<IReadOnlyList<DevicePosition>> LatestAsync(string owner, CancellationToken cancellationToken) =>
+        Newest(await OwnRowsAsync(owner, bookId: null, cancellationToken));
+
+    /// <summary>The newest position for one book among <paramref name="owner"/>'s devices, or null.</summary>
+    public async Task<DevicePosition?> LatestAsync(string owner, Guid bookId, CancellationToken cancellationToken) =>
+        Newest(await OwnRowsAsync(owner, bookId, cancellationToken)).FirstOrDefault();
+
+    /// <summary>
+    /// Stores (book, token) as of <paramref name="readAt"/> — when the reading happened, which
+    /// for a device that was offline is not now. A device's row only moves forward, so a
+    /// retried or reordered push is accepted and changes nothing. Returns false when the
+    /// book is not on <paramref name="owner"/>'s shelf.
+    /// </summary>
+    public async Task<bool> RecordAsync(
+        string owner,
+        Guid bookId,
+        Guid tokenId,
+        string progress,
+        double? percentage,
+        string? device,
+        DateTimeOffset readAt,
+        CancellationToken cancellationToken)
+    {
+        if (!await db.Shelves.AnyAsync(entry => entry.BookId == bookId && entry.Owner == owner, cancellationToken))
+        {
+            return false;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        readAt = readAt > now ? now : readAt.ToUniversalTime();
+
+        var row = await db.ReadProgress
+            .SingleOrDefaultAsync(p => p.BookId == bookId && p.TokenId == tokenId, cancellationToken);
+
+        if (row is null)
+        {
+            row = new ReadProgressEntity { BookId = bookId, TokenId = tokenId };
+            db.ReadProgress.Add(row);
+        }
+        else if (row.UpdatedAt > readAt)
+        {
+            return true;
+        }
+
+        row.Progress = progress;
+        row.Percentage = percentage;
+        row.Device = device;
+        row.DeviceId = tokenId.ToString();
+        row.UpdatedAt = readAt;
+
+        await db.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    private async Task<List<DevicePosition>> OwnRowsAsync(string owner, Guid? bookId, CancellationToken cancellationToken)
+    {
+        // Revoked tokens count: the reading a lost phone reported still happened.
+        var tokens = await db.FeedTokens
+            .AsNoTracking()
+            .Where(token => token.Subject == owner)
+            .ToDictionaryAsync(token => token.Id, token => token.Name, cancellationToken);
+
+        var ids = tokens.Keys.Append(SessionTokenId(owner)).ToList();
+
+        var rows = await db.ReadProgress
+            .AsNoTracking()
+            .Where(p => ids.Contains(p.TokenId) && p.Book!.Shelf.Any(entry => entry.Owner == owner))
+            .Where(p => bookId == null || p.BookId == bookId)
+            .ToListAsync(cancellationToken);
+
+        return [.. rows.Select(row => new DevicePosition(row, tokens.GetValueOrDefault(row.TokenId)))];
+    }
+
+    private static IReadOnlyList<DevicePosition> Newest(IEnumerable<DevicePosition> rows) =>
+        [.. rows.GroupBy(position => position.Row.BookId)
+            .Select(group => group.MaxBy(position => position.Row.UpdatedAt)!)];
 }
