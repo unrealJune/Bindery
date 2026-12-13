@@ -2,10 +2,10 @@ version: 2
 
 # Two rules shape everything below.
 #
-# 1. The host is pinned to net10.0, the supported LTS line (see CLAUDE.md), so nothing
-#    is allowed to propose a major bump that drags it to net11+.
+# 1. The host is pinned to one .NET line (net11.0 today; see CLAUDE.md), so nothing
+#    is allowed to propose a major bump that drags it to the next one.
 #    That means the .NET base images and the framework-versioned packages are
-#    major-locked here; moving off net10.0 is a deliberate decision, not a PR to merge.
+#    major-locked here; moving to a new line is a deliberate decision, not a PR to merge.
 #
 # 2. The FanFicFare plugin image is where churn is *supposed* to happen. Fanfic sites
 #    break, upstream ships fixes, and absorbing that without touching Bindery is the
@@ -149,11 +149,10 @@ updates:
     labels:
       - dependencies
       - docker
-    ignore:
-      # Bindery's runtime is `aspnet` with no interpreter in it and must stay on the
-      # 10.0 line alongside TargetFramework.
-      - dependency-name: mcr.microsoft.com/dotnet/*
-        update-types: ['version-update:semver-major']
+    # Major bumps of the .NET images are proposed like any other. On their own they
+    # fail CI, because the image and TargetFramework must be on the same line; the
+    # proposal is the prompt to move Directory.Build.props, global.json, CI's SDK and
+    # the framework-versioned packages in the same pull request.
 
   - package-ecosystem: docker
     directory: /plugins/fanficfare

@@ -2,7 +2,7 @@
 #
 # Bindery is the host only. Downloader stacks live in plugin images, never here.
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS restore
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS restore
 WORKDIR /src
 
 COPY NuGet.config Directory.Build.props global.json ./
@@ -18,7 +18,7 @@ RUN dotnet publish src/Bindery.Host/Bindery.Host.csproj \
     --no-restore \
     --output /app/publish
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 WORKDIR /app
 
 RUN apt-get update \

@@ -213,8 +213,8 @@ Running the host straight from the checkout, without containers:
 Bindery__Auth__Mode=None dotnet run --project src/Bindery.Host
 ```
 
-Requires a stable .NET 10 SDK; the repo targets the supported `net10.0` LTS line.
-`global.json` keeps local builds on .NET 10, matching CI and the Docker images.
+Requires a stable .NET 11 SDK; the repo targets `net11.0`.
+`global.json` keeps local builds on .NET 11, matching CI and the Docker images.
 
 Dependabot updates allowed by `.github/dependabot.yml` are automatically squash-merged
 after required CI checks pass: `build-test`, `plugin-conformance`, `hedgerow-conformance`,
