@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Bindery</string>
+    <string name="channel_sync">Syncing</string>
+    <string name="channel_sync_description">Shown while books are downloading.</string>
+    <string name="channel_updates">Book updates</string>
+    <string name="channel_updates_description">When a book you follow has new chapters.</string>
+</resources>

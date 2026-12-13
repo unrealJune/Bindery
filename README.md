@@ -50,6 +50,19 @@ other library whose catalog runs on BiblioCommons.
 
 Details: [`docs/CIRCULATION.md`](docs/CIRCULATION.md) and protocol §3.8.
 
+## A reader of its own
+
+OPDS gets your library into any ereader app. For a phone, there is also a native one:
+[Bindery for Android](clients/android/) keeps your shelf downloaded, pulls new chapters of
+the serials you follow as they arrive, reads offline, and keeps your place in step across
+devices. Issue a token under **Readers** on the phone and tap the pairing link.
+
+It is built on the [Bindery Client API](docs/CLIENT-API.md) — a small, versioned JSON
+contract (`/client/v1`, with an [OpenAPI description](docs/client-api.openapi.yaml)) made for
+syncing clients: one cheap request to ask whether anything changed, a content hash for
+every file, and reading positions that any EPUB reader can resolve. Anything that can speak
+it can be a Bindery reader.
+
 ## The idea
 
 **A plugin is a container that speaks HTTP.** Not a shared library, not a subprocess, not a

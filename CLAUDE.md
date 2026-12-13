@@ -47,6 +47,8 @@ docs/CIRCULATION.md         Hold/loan lifecycle and the notification subsystem
 deploy/helm/bindery/        Helm chart — also the plugin install mechanism
 deploy/docker-compose.yml   Local dev, mirrors the chart's shape
 docs/PLUGIN-PROTOCOL.md     Normative contract. Change this before changing code.
+docs/CLIENT-API.md          Normative contract for native reading apps (`/client/v1`).
+clients/android/            The Android reader: Kotlin, Compose, Material 3 Expressive
 ```
 
 ### Which language goes where
@@ -121,6 +123,28 @@ The order is: update the spec → update the conformance suite → update `Binde
 update the host → update the reference plugin. Not the other way round.
 
 Breaking the protocol means bumping `protocolVersion` and stating the migration in the spec.
+
+## Client API changes
+
+`docs/CLIENT-API.md` (and its machine-readable twin, `docs/client-api.openapi.yaml`) is the
+contract between the host and native reading apps, starting with `clients/android/`. It is
+normative in the same way as the plugin protocol: spec first, then `ClientApiTests`, then
+the host (`Endpoints/ClientApiEndpoints.cs`), then the clients.
+
+- **Additions are minor versions; anything else is a new `/client/vN`.** Clients ignore
+  members they do not know, so adding one is safe. Renaming or retyping one is not.
+- **It is a device's interface.** It lives under the catalog policy with OPDS, reads only
+  the caller's shelf, and writes only the caller's reading position. Do not add an endpoint
+  that changes the library; that is what a session and `/api` are for.
+- **A file is identified by its `sha256`, a book by its `revision`.** Clients decide what
+  to download from those and nothing else, so anything that changes a book's files or its
+  record must change them (`ClientShelf`).
+- **Positions are per device, read newest-wins per person** (`ReadProgressService`). They
+  share the table with kosync pushes; do not give either a private copy.
+
+```bash
+cd clients/android && ./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
 
 ## Plugin UIs
 

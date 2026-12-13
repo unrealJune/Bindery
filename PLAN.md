@@ -342,6 +342,11 @@ reading view. The host stays sync-agnostic: it stores positions keyed by (book, 
 and answers GETs; everything kosync knows about devices, debouncing, and direction
 strategies lives in the client.
 
+**A native client API has shipped too** (`docs/CLIENT-API.md`, `/client/v1`): the shelf with
+revisions and file hashes for syncing clients, and reading positions as portable locators
+that follow a person across their devices — stored in the same `ReadProgress` table, one row
+per device token, read newest-wins. `clients/android/` is the first app built on it.
+
 **Library circulation has since shipped** (protocol §3.8, `docs/CIRCULATION.md`). A plugin
 may declare `capabilities.circulation` and serve search, holds, and a per-account snapshot;
 the host owns per-person accounts (secrets encrypted), the hold/loan lifecycle as a pure F#

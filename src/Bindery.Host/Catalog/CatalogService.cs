@@ -49,6 +49,14 @@ public sealed class CatalogService(BinderyDbContext db)
     public async Task<Page<Domain.Book>> AllAsync(string owner, int page, int size, CancellationToken cancellationToken) =>
         await PageAsync(Books(owner).OrderBy(book => book.SortTitle), page, size, cancellationToken);
 
+    /// <summary>
+    /// The whole shelf in an order that cannot tie: a client walking it page by page must
+    /// see every book exactly once, and two books with one title would otherwise be free
+    /// to swap between pages.
+    /// </summary>
+    public async Task<Page<Domain.Book>> AllStableAsync(string owner, int page, int size, CancellationToken cancellationToken) =>
+        await PageAsync(Books(owner).OrderBy(book => book.SortTitle).ThenBy(book => book.Id), page, size, cancellationToken, maxSize: 500);
+
     public async Task<Page<Domain.Book>> SearchAsync(
         string owner,
         string query,
@@ -226,10 +234,11 @@ public sealed class CatalogService(BinderyDbContext db)
         IQueryable<BookEntity> query,
         int page,
         int size,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maxSize = 200)
     {
         page = Math.Max(0, page);
-        size = Math.Clamp(size, 1, 200);
+        size = Math.Clamp(size, 1, maxSize);
 
         var total = await query.CountAsync(cancellationToken);
         var rows = await query.Skip(page * size).Take(size).ToListAsync(cancellationToken);
