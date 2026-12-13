@@ -12,7 +12,7 @@ struct BookDetailView: View {
             content(book)
         } else {
             // It left the shelf while its page was open.
-            ContentUnavailableView("This book is no longer on your shelf", systemImage: "book.closed")
+            ContentUnavailableView("Book Removed", systemImage: "book.closed")
                 .onAppear { dismiss() }
         }
     }
@@ -22,7 +22,7 @@ struct BookDetailView: View {
         let downloading = model.sync.downloads[book.id]
 
         return ScrollView {
-            VStack(spacing: 22) {
+            VStack(spacing: 24) {
                 header(book)
 
                 actions(book, progress: progress, downloading: downloading)
@@ -51,8 +51,8 @@ struct BookDetailView: View {
                     .frame(maxWidth: 640, alignment: .leading)
                 }
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 40)
+            .padding(.horizontal)
+            .padding(.bottom, 32)
             .frame(maxWidth: .infinity)
         }
         .background {
@@ -84,7 +84,7 @@ struct BookDetailView: View {
     }
 
     private func header(_ book: BookRecord) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             CoverView(book: book)
                 .frame(maxWidth: 210)
                 .shadow(color: .black.opacity(0.35), radius: 22, y: 14)
@@ -122,18 +122,11 @@ struct BookDetailView: View {
                     Label(readLabel(book, progress), systemImage: "book.pages.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
-
-                if let progress, progress > 0.005 {
-                    ProgressView(value: progress).padding(.horizontal, 24)
-                }
-                if book.needsDownload {
-                    Text("A newer file is on the server and will arrive at the next sync.")
-                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
+                .controlSize(.large)
+                .tint(Color("Ocean"))
             }
         } else if book.fileHref != nil {
             VStack(spacing: 10) {
@@ -143,18 +136,19 @@ struct BookDetailView: View {
                     Label(book.remoteSize > 0 ? "Download · \(book.remoteSize.formatted(.byteCount(style: .file)))" : "Download", systemImage: "arrow.down.circle.fill")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .tint(Color("Ocean"))
 
                 if book.downloadFailed {
-                    Text("The last download didn't finish. It will be tried again at the next sync.")
+                    Text("Download failed")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
             }
         } else {
-            Label("The server has no EPUB for this book.", systemImage: "doc.questionmark")
+            Label("No EPUB", systemImage: "doc.questionmark")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -176,7 +170,6 @@ struct BookDetailView: View {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 if index > 0 { Divider().frame(height: 38) }
                 VStack(spacing: 4) {
-                    Image(systemName: item.0).font(.callout).foregroundStyle(.tint)
                     Text(item.2).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                     Text(item.1).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                 }
@@ -184,7 +177,7 @@ struct BookDetailView: View {
                 .padding(.horizontal, 4)
             }
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, 16)
         .frame(maxWidth: 640)
         .background(.fill.quaternary, in: .rect(cornerRadius: 20, style: .continuous))
         .opacity(items.isEmpty ? 0 : 1)

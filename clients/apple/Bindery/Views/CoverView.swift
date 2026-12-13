@@ -61,14 +61,15 @@ private struct Jacket: View {
     let titled: Bool
 
     static let palettes: [(Color, Color)] = [
-        (Color(red: 0.48, green: 0.24, blue: 0.11), Color(red: 0.72, green: 0.42, blue: 0.20)),
-        (Color(red: 0.13, green: 0.29, blue: 0.33), Color(red: 0.22, green: 0.50, blue: 0.50)),
-        (Color(red: 0.24, green: 0.20, blue: 0.42), Color(red: 0.46, green: 0.36, blue: 0.66)),
-        (Color(red: 0.42, green: 0.14, blue: 0.20), Color(red: 0.70, green: 0.30, blue: 0.34)),
-        (Color(red: 0.18, green: 0.30, blue: 0.18), Color(red: 0.36, green: 0.52, blue: 0.30)),
-        (Color(red: 0.16, green: 0.22, blue: 0.40), Color(red: 0.30, green: 0.44, blue: 0.70)),
-        (Color(red: 0.36, green: 0.28, blue: 0.12), Color(red: 0.66, green: 0.54, blue: 0.24)),
-        (Color(red: 0.20, green: 0.20, blue: 0.22), Color(red: 0.42, green: 0.42, blue: 0.46)),
+        // One hue family, as in Bindery itself: the ocean, from the shallows to the deep.
+        (Color(red: 0.05, green: 0.35, blue: 0.38), Color(red: 0.18, green: 0.56, blue: 0.58)),
+        (Color(red: 0.08, green: 0.17, blue: 0.24), Color(red: 0.25, green: 0.42, blue: 0.50)),
+        (Color(red: 0.14, green: 0.27, blue: 0.40), Color(red: 0.40, green: 0.65, blue: 0.85)),
+        (Color(red: 0.09, green: 0.30, blue: 0.26), Color(red: 0.30, green: 0.60, blue: 0.50)),
+        (Color(red: 0.04, green: 0.09, blue: 0.12), Color(red: 0.07, green: 0.42, blue: 0.45)),
+        (Color(red: 0.22, green: 0.40, blue: 0.42), Color(red: 0.50, green: 0.72, blue: 0.68)),
+        (Color(red: 0.10, green: 0.20, blue: 0.38), Color(red: 0.30, green: 0.50, blue: 0.72)),
+        (Color(red: 0.18, green: 0.25, blue: 0.30), Color(red: 0.44, green: 0.54, blue: 0.58)),
     ]
 
     var body: some View {
@@ -170,7 +171,7 @@ struct ShelfCover: View {
                         .font(.caption2.weight(.bold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color.accentColor, in: .capsule)
+                        .background(Color("Ocean"), in: .capsule)
                         .foregroundStyle(.white)
                         .padding(6)
                 }
@@ -180,7 +181,7 @@ struct ShelfCover: View {
                     if let downloading {
                         ProgressView(value: downloading).progressViewStyle(.circular).controlSize(.small).tint(.white)
                     } else if book.downloadFailed {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.white)
                     } else if !book.isDownloaded {
                         Image(systemName: "icloud.and.arrow.down").foregroundStyle(.white)
                     }

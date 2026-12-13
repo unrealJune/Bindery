@@ -20,108 +20,79 @@ struct PairView: View {
     private var insecure: Bool { server.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://") }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                Image(systemName: "book.pages.fill")
-                    .font(.system(size: 44, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 96, height: 96)
-                    .glassEffect(.regular.tint(.accentColor.opacity(0.85)), in: .rect(cornerRadius: 28, style: .continuous))
-                    .padding(.top, 36)
-
-                VStack(spacing: 8) {
-                    Text(fromLink ? "Pair with this server?" : "Bring your shelf along")
-                        .font(.system(.largeTitle, design: .serif, weight: .bold))
-                        .multilineTextAlignment(.center)
-                    Text(fromLink
-                         ? "A pairing link was opened. Check the address is your Bindery before connecting — this device will send its token there."
-                         : "In Bindery, open Readers and issue a token for this device. Then enter your server's address and the token here — or open the pairing link Bindery shows you.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-
-                VStack(spacing: 0) {
-                    field("Server", systemImage: "server.rack") {
-                        TextField("books.example.com", text: $server)
-                            .focused($focus, equals: .server)
-                            .textContentType(.URL)
-                            #if os(iOS)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                            .autocorrectionDisabled()
-                            .submitLabel(.next)
-                            .onSubmit { focus = .token }
+        NavigationStack {
+            Form {
+                Section {
+                    VStack(spacing: 12) {
+                        Image(systemName: "book.pages.fill")
+                            .font(.system(size: 52))
+                            .foregroundStyle(Color("Ocean"))
+                        Text(fromLink ? "Pair with This Server?" : "Bindery")
+                            .font(.title.weight(.bold))
                     }
-                    Divider().padding(.leading, 52)
-                    field("Token", systemImage: "key.horizontal") {
-                        SecureField("Device token", text: $token)
-                            .focused($focus, equals: .token)
-                            .submitLabel(.go)
-                            .onSubmit(connect)
-                    }
-                }
-                .background(.fill.quaternary, in: .rect(cornerRadius: 22, style: .continuous))
-
-                if insecure {
-                    Label("This address isn't encrypted. Fine on your own network; not across the internet.", systemImage: "lock.open")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let problem {
-                    Label(problem, systemImage: "exclamationmark.circle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.opacity)
-                }
-
-                Button(action: connect) {
-                    ZStack {
-                        Text("Connect").opacity(busy ? 0 : 1)
-                        if busy { ProgressView() }
-                    }
-                    .font(.headline)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .listRowBackground(Color.clear)
                 }
-                .buttonStyle(.glassProminent)
-                .buttonBorderShape(.capsule)
-                .disabled(busy || server.trimmingCharacters(in: .whitespaces).isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
-                .keyboardShortcut(.defaultAction)
 
-                if canCancel {
-                    Button("Not Now") {
-                        model.showingPairing = false
-                        model.pairRequest = nil
+                Section {
+                    TextField("Server", text: $server, prompt: Text("books.example.com"))
+                        .focused($focus, equals: .server)
+                        .textContentType(.URL)
+                        #if os(iOS)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                        .submitLabel(.next)
+                        .onSubmit { focus = .token }
+                    SecureField("Token", text: $token, prompt: Text("Device token"))
+                        .focused($focus, equals: .token)
+                        .submitLabel(.go)
+                        .onSubmit(connect)
+                } footer: {
+                    if let problem {
+                        Label(problem, systemImage: "exclamationmark.circle.fill").foregroundStyle(.red)
+                    } else if insecure {
+                        Label("Not encrypted", systemImage: "lock.open")
                     }
-                    .keyboardShortcut(.cancelAction)
+                }
+
+                Section {
+                    Button(action: connect) {
+                        ZStack {
+                            Text("Connect").opacity(busy ? 0 : 1)
+                            if busy { ProgressView() }
+                        }
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .tint(Color("Ocean"))
+                    .disabled(busy || server.trimmingCharacters(in: .whitespaces).isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .keyboardShortcut(.defaultAction)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
             }
-            .padding(.horizontal, 26)
-            .padding(.bottom, 30)
-            .frame(maxWidth: 460)
-            .frame(maxWidth: .infinity)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .scrollDismissesKeyboard(.interactively)
-        .background {
-            LinearGradient(colors: [.accentColor.opacity(0.22), .clear], startPoint: .top, endPoint: .center).ignoresSafeArea()
+            .formStyle(.grouped)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .toolbar {
+                if canCancel {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel", systemImage: "xmark") {
+                            model.showingPairing = false
+                            model.pairRequest = nil
+                        }
+                    }
+                }
+            }
         }
         .animation(.smooth, value: problem)
         .onAppear(perform: fill)
         .onChange(of: request) { fill() }
-    }
-
-    private func field(_ title: String, systemImage: String, @ViewBuilder content: () -> some View) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: systemImage).foregroundStyle(.tint).frame(width: 24)
-            content().textFieldStyle(.plain).accessibilityLabel(title)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
     }
 
     private func fill() {

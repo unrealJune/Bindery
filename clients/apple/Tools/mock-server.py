@@ -22,18 +22,18 @@ PROSE = [
 ]
 
 BOOKS = [
-    ("The Lamplighter's Almanac", ["Imogen Vale"], ("Canal Street", 1), ["Fantasy", "Web serial"], 42, (0.48, 0.24, 0.11)),
+    ("The Lamplighter's Almanac", ["Imogen Vale"], ("Canal Street", 1), ["Fantasy", "Web serial"], 42, None),
     ("Salt and Circuitry", ["R. Okafor"], None, ["Science fiction"], 18, (0.13, 0.33, 0.42)),
     ("A Quiet Year in Hollowmere", ["Tess Marlowe", "J. Finch"], None, ["Cozy", "Fantasy"], 12, None),
-    ("The Cartographer's Apprentice", ["Imogen Vale"], ("Canal Street", 2), ["Fantasy", "Web serial"], 27, (0.30, 0.20, 0.45)),
+    ("The Cartographer's Apprentice", ["Imogen Vale"], ("Canal Street", 2), ["Fantasy", "Web serial"], 27, None),
     ("Notes Toward a Better Engine", ["Dmitri Aalto"], None, ["Non-fiction"], 9, None),
-    ("Nine Doors Down", ["Wren Castellan"], None, ["Mystery"], 21, (0.42, 0.14, 0.20)),
+    ("Nine Doors Down", ["Wren Castellan"], None, ["Mystery"], 21, None),
     ("Ember Protocol", ["K. Sato"], ("Ashfall", 1), ["Science fiction", "Web serial"], 64, None),
-    ("The Orchard at the End of the Line", ["Mabel Quince"], None, ["Cozy"], 15, (0.20, 0.36, 0.20)),
+    ("The Orchard at the End of the Line", ["Mabel Quince"], None, ["Cozy"], 15, None),
     ("Understory", ["Halden Brooks"], None, ["Fantasy"], 30, None),
     ("What the Tide Keeps", ["Odalys Reyes"], None, ["Mystery", "Literary"], 24, (0.14, 0.24, 0.44)),
     ("Small Gods of the Night Bus", ["P. Lindqvist"], None, ["Fantasy", "Web serial"], 51, None),
-    ("Marginalia", ["Tess Marlowe"], None, ["Literary"], 8, (0.36, 0.30, 0.14)),
+    ("Marginalia", ["Tess Marlowe"], None, ["Literary"], 8, None),
 ]
 
 

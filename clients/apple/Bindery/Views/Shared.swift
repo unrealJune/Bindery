@@ -9,10 +9,10 @@ struct BookCell: View {
 
     var body: some View {
         NavigationLink(value: BookRoute(id: book.id)) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 ShelfCover(book: book)
                     .coverSource(book.id, in: covers)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(book.title).font(.footnote.weight(.semibold)).lineLimit(2, reservesSpace: false)
                     if !book.authors.isEmpty {
                         Text(book.authorLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -60,19 +60,19 @@ struct BookRail: View {
     let books: [BookRecord]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.title3.weight(.bold)).padding(.horizontal, 20)
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.title2.weight(.bold)).padding(.horizontal)
 
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 14) {
+                LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(books) { book in
-                        BookCell(book: book).frame(width: 112)
+                        BookCell(book: book).frame(width: 120)
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
             }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollClipDisabled()
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
         }
@@ -87,12 +87,12 @@ struct SyncNotice: View {
     var body: some View {
         let rejected = model.shelf.pairing?.rejected == true
         let message = rejected
-            ? "This device is no longer paired, so nothing new will arrive. Your downloaded books still open."
+            ? "This device is no longer paired."
             : model.sync.error
 
         if let message {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Image(systemName: rejected ? "link.badge.plus" : "wifi.exclamationmark").foregroundStyle(.orange)
+                Image(systemName: rejected ? "link.badge.plus" : "wifi.exclamationmark").foregroundStyle(.secondary)
                 Text(message).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
                 Button(rejected ? "Pair Again" : "Try Again") {
                     if rejected { model.showingPairing = true } else { Task { await model.refresh() } }
@@ -100,9 +100,9 @@ struct SyncNotice: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
-            .padding(14)
-            .background(.orange.opacity(0.12), in: .rect(cornerRadius: 18, style: .continuous))
-            .padding(.horizontal, 20)
+            .padding()
+            .background(.fill.quaternary, in: .rect(cornerRadius: 20, style: .continuous))
+            .padding(.horizontal)
         }
     }
 }
@@ -113,16 +113,15 @@ struct ShelfToolbar: ToolbarContent {
     @Binding var showingSettings: Bool
 
     var body: some ToolbarContent {
+        #if os(macOS)
         ToolbarItem(placement: .primaryAction) {
             if model.sync.running {
-                ProgressView().controlSize(.small).help("Checking for new chapters…")
+                ProgressView().controlSize(.small)
             } else {
                 Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { Task { await model.refresh() } }
-                    .help("Check for new chapters")
             }
         }
-        #if os(iOS)
-        ToolbarSpacer(.fixed, placement: .primaryAction)
+        #else
         ToolbarItem(placement: .primaryAction) {
             Button("Settings", systemImage: "gearshape") { showingSettings = true }
         }

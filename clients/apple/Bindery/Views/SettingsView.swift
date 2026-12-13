@@ -42,16 +42,14 @@ struct SettingsView: View {
                 Toggle("Download Every Book", systemImage: "arrow.down.circle", isOn: $shelf.syncSettings.downloadAll)
                 Toggle("Wi‑Fi Only", systemImage: "wifi", isOn: $shelf.syncSettings.wifiOnly)
                 #if os(iOS)
-                Toggle("Check in the Background", systemImage: "clock.arrow.2.circlepath", isOn: $shelf.syncSettings.backgroundRefresh)
+                Toggle("Background Refresh", systemImage: "clock.arrow.2.circlepath", isOn: $shelf.syncSettings.backgroundRefresh)
                 #endif
-                Toggle("Tell Me About New Chapters", systemImage: "bell.badge", isOn: $shelf.syncSettings.notifyUpdates)
+                Toggle("New Chapter Notifications", systemImage: "bell.badge", isOn: $shelf.syncSettings.notifyUpdates)
                 #if os(iOS)
-                Toggle("Show Downloads in the Dynamic Island", systemImage: "platter.filled.top.iphone", isOn: $shelf.syncSettings.liveActivity)
+                Toggle("Live Activity for Downloads", systemImage: "platter.filled.top.iphone", isOn: $shelf.syncSettings.liveActivity)
                 #endif
             } header: {
                 Text("Keeping Up")
-            } footer: {
-                Text("New books and new chapters arrive on their own, ready to read offline. With Download Every Book off, only the books you choose are kept on this device. A book you ask for comes straight away on any network. Bindery also checks whenever you open it or pull down on the shelf.")
             }
 
             Section("About") {
@@ -73,7 +71,7 @@ struct SettingsView: View {
             Button("Unpair", role: .destructive) { model.unpair() }
             Button("Keep", role: .cancel) {}
         } message: {
-            Text("Every downloaded book is removed from this device. Nothing changes on the server, and reading positions already synced are kept there.")
+            Text("Downloaded books are removed from this device.")
         }
     }
 

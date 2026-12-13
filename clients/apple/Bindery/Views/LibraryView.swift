@@ -53,22 +53,20 @@ struct LibraryView: View {
         ScrollView {
             LazyVStack(spacing: 16) {
                 SyncNotice()
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 16, alignment: .top)], spacing: 22) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 160), spacing: 16, alignment: .top)], spacing: 24) {
                     ForEach(books) { BookCell(book: $0) }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal)
             }
-            .padding(.vertical, 12)
+            .padding(.vertical, 8)
             .animation(.smooth, value: books.map(\.id))
         }
         .overlay {
             if books.isEmpty {
                 if model.shelf.books.isEmpty {
-                    ContentUnavailableView("Your shelf is empty", systemImage: "books.vertical",
-                                           description: Text("Add a book in Bindery and it will appear here."))
+                    ContentUnavailableView("No Books", systemImage: "books.vertical")
                 } else {
-                    ContentUnavailableView("Nothing matches", systemImage: "line.3.horizontal.decrease.circle",
-                                           description: Text("Try a different filter."))
+                    ContentUnavailableView("No Matches", systemImage: "line.3.horizontal.decrease.circle")
                 }
             }
         }

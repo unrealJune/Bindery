@@ -27,7 +27,7 @@ func book(in context: CGContext, size: CGFloat) {
     right.closeSubpath()
 
     context.beginTransparencyLayer(auxiliaryInfo: nil)
-    context.setFillColor(CGColor(red: 0.973, green: 0.937, blue: 0.894, alpha: 1))
+    context.setFillColor(CGColor(red: 0.878, green: 0.941, blue: 0.910, alpha: 1))
     context.addPath(left)
     context.fillPath()
     context.fill(CGRect(x: 52, y: 41, width: 4, height: 32))
@@ -48,14 +48,14 @@ func render(pixels: Int, mac: Bool) -> Data {
     if mac {
         context.setShadow(offset: CGSize(width: 0, height: -size * 0.01), blur: size * 0.02, color: CGColor(gray: 0, alpha: 0.3))
         context.addPath(CGPath(roundedRect: plate, cornerWidth: plate.width * 0.225, cornerHeight: plate.width * 0.225, transform: nil))
-        context.setFillColor(CGColor(red: 0.48, green: 0.24, blue: 0.11, alpha: 1))
+        context.setFillColor(CGColor(red: 0.047, green: 0.345, blue: 0.376, alpha: 1))
         context.fillPath()
         context.setShadow(offset: .zero, blur: 0, color: nil)
         context.addPath(CGPath(roundedRect: plate, cornerWidth: plate.width * 0.225, cornerHeight: plate.width * 0.225, transform: nil))
         context.clip()
     }
 
-    let colors = [CGColor(red: 0.69, green: 0.38, blue: 0.17, alpha: 1), CGColor(red: 0.40, green: 0.18, blue: 0.08, alpha: 1)] as CFArray
+    let colors = [CGColor(red: 0.180, green: 0.561, blue: 0.576, alpha: 1), CGColor(red: 0.039, green: 0.220, blue: 0.259, alpha: 1)] as CFArray
     let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!, colors: colors, locations: [0, 1])!
     context.drawLinearGradient(gradient, start: CGPoint(x: plate.minX, y: plate.maxY), end: CGPoint(x: plate.maxX, y: plate.minY), options: [])
 

@@ -12,7 +12,7 @@ struct BinderyWidgets: WidgetBundle {
 
 /// Books arriving from the server, in the Dynamic Island and on the Lock Screen.
 struct DownloadLiveActivity: Widget {
-    private static let tint = Color(red: 0.94, green: 0.66, blue: 0.43)
+    private static let tint = Color(red: 0.659, green: 0.867, blue: 0.824)
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DownloadActivityAttributes.self) { context in

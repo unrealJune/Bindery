@@ -21,7 +21,7 @@ struct ReaderScreen: View {
                     } description: {
                         Text(message)
                     } actions: {
-                        Button("Back to the Shelf") { dismiss() }.buttonStyle(.glassProminent)
+                        Button("Back to the Shelf") { dismiss() }.buttonStyle(.glassProminent).tint(Color("Ocean"))
                     }
                 case .ready:
                     ReaderContent(reader: reader)
@@ -209,7 +209,7 @@ private struct ReaderContent: View {
                 .lineLimit(1)
             Spacer(minLength: 4)
             Button("Stay") { reader.dismissOffer() }.buttonStyle(.plain).foregroundStyle(.secondary)
-            Button("Jump There") { reader.acceptOffer() }.buttonStyle(.glassProminent).buttonBorderShape(.capsule).controlSize(.small)
+            Button("Jump There") { reader.acceptOffer() }.buttonStyle(.glassProminent).tint(Color("Ocean")).buttonBorderShape(.capsule).controlSize(.small)
         }
         .padding(.leading, 16)
         .padding(.trailing, 10)
@@ -336,7 +336,7 @@ struct ContentsList: View {
             }
             .overlay {
                 if entries.isEmpty {
-                    ContentUnavailableView("No table of contents", systemImage: "list.bullet", description: Text("Use the scrubber to move through this book."))
+                    ContentUnavailableView("No Contents", systemImage: "list.bullet")
                 }
             }
             .navigationTitle("Contents")
