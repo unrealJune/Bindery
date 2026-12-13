@@ -40,6 +40,14 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="bindery" android:host="pair" />
             </intent-filter>
+
+            <!-- docs/CLIENT-API.md §4.6: bindery://position?book=…, a place handed over by QR code -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bindery" android:host="position" />
+            </intent-filter>
         </activity>
 
         <!-- Long downloads run as a data-sync foreground service through WorkManager. -->

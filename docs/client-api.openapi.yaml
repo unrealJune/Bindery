@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Bindery Client API
-  version: "1.0"
+  version: "1.1"
   description: >
     The contract between a Bindery server and a native reading app. The prose in
     CLIENT-API.md is normative; this file is the same contract in a form a code
@@ -175,7 +175,7 @@ components:
           type: object
           required: [version]
           properties:
-            version: { type: string, examples: ["1.0"] }
+            version: { type: string, examples: ["1.1"] }
         server:
           type: object
           required: [name, version]
@@ -190,6 +190,14 @@ components:
         capabilities:
           type: array
           items: { type: string }
+        telemetry:
+          type: object
+          description: >
+            Present only when the operator invites clients to send their own diagnostics.
+            Never the device token, the account, or what is being read.
+          required: [otlp]
+          properties:
+            otlp: { type: string, format: uri, description: Base URL of an OTLP/HTTP collector. }
     Device:
       type: object
       required: [id]

@@ -27,6 +27,7 @@ import app.bindery.ui.pair.PairRequest
 import app.bindery.ui.pair.PairScreen
 import app.bindery.ui.reader.ReaderScreen
 import app.bindery.ui.settings.SettingsScreen
+import app.bindery.data.Handoff
 import app.bindery.ui.theme.BinderyTheme
 import kotlinx.coroutines.flow.map
 
@@ -36,11 +37,15 @@ class MainActivity : ComponentActivity() {
     var volumeKeys: ((Boolean) -> Unit)? = null
 
     private var pairRequest by mutableStateOf<PairRequest?>(null)
+    private var handoff by mutableStateOf<Handoff?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) pairRequest = intent.pairRequest()
+        if (savedInstanceState == null) {
+            pairRequest = intent.pairRequest()
+            handoff = intent.handoff()
+        }
 
         val graph = (application as BinderyApp).graph
 
@@ -57,6 +62,24 @@ class MainActivity : ComponentActivity() {
                             val nav = rememberNavController()
                             var tag by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
                             val request = pairRequest
+
+                            // A place from another device: keep it if it is newer than the
+                            // one held here, then open the book. The reader starts from the
+                            // stored position, and the next sync carries it to the server.
+                            val pickup = handoff
+                            LaunchedEffect(pickup) {
+                                if (pickup != null) {
+                                    handoff = null
+                                    val book = graph.db.books().find(pickup.bookId)
+                                    if (isPaired && book != null) {
+                                        val held = graph.db.positions().find(pickup.bookId)
+                                        if (held == null || held.readAt < pickup.readAt) {
+                                            graph.db.positions().upsert(pickup.toRow())
+                                        }
+                                        nav.navigate(if (book.isDownloaded) "reader/${book.id}" else "book/${book.id}")
+                                    }
+                                }
+                            }
 
                             LaunchedEffect(request) {
                                 if (request != null && nav.currentDestination?.route != "pair") nav.navigate("pair")
@@ -113,6 +136,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.pairRequest()?.let { pairRequest = it }
+        intent.handoff()?.let { handoff = it }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -129,6 +153,10 @@ class MainActivity : ComponentActivity() {
         if (volumeKeys != null && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) return true
         return super.onKeyUp(keyCode, event)
     }
+
+    /** docs/CLIENT-API.md §4.6 — a place handed over by another device, usually as a QR code. */
+    private fun Intent.handoff(): Handoff? =
+        if (action == Intent.ACTION_VIEW) Handoff.parse(dataString) else null
 
     /** docs/CLIENT-API.md §2.1 — `bindery://pair?server=…&token=…`. */
     private fun Intent.pairRequest(): PairRequest? {

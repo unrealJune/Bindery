@@ -72,16 +72,24 @@ address and ask the person before trusting it. The first request after pairing i
 
 ```jsonc
 {
-  "api":     { "version": "1.0" },
+  "api":     { "version": "1.1" },
   "server":  { "name": "Bindery", "version": "0.9.0" },
   "account": { "displayName": "Sam" },          // null when the server has no name for them
   "device":  { "id": "6f1d…", "name": "Pixel" }, // the token making the request
-  "capabilities": ["progress"]
+  "capabilities": ["progress"],
+  "telemetry": { "otlp": "https://otlp.example.com" }  // absent unless the operator set one
 }
 ```
 
 `capabilities` names optional parts of this contract the server implements. A client must
 not call an optional endpoint whose capability is absent.
+
+`telemetry.otlp`, when present, is the base URL of an OpenTelemetry collector (OTLP over
+HTTP: `/v1/logs`, `/v1/metrics`, `/v1/traces`) that the server's operator invites clients
+to send their own diagnostics to — battery, sync timings, errors. It is an invitation, not
+a requirement, and a client must let its owner decline. Whatever is sent goes to that
+collector and not to Bindery, carries no credential, and must not include the device
+token, the account, or what is being read: no titles, authors, or book ids.
 
 ### 3.2 `GET /library` — has anything changed?
 
@@ -244,6 +252,26 @@ is the one just written unless another device was there later.
 
 **Conflict rule, in full:** newest `readAt` wins. There is no merge and no history.
 
+### 4.6 Handing a position to another device
+
+A device with no network can still pass its place to one that has a camera. It shows a
+QR code of a link, and the device that scans it opens the book there:
+
+```
+bindery://position?book={id}&spine={spineIndex}&p={progression}&t={totalProgression}&at={readAt}&from={device name}
+```
+
+- `book`, `spine`, `p`, `t` and `at` are the book's id and the members of a `Locator` and
+  its `readAt` (§4.1, §4.5), percent-encoded. `from` is optional and is only for telling
+  the person where the place came from.
+- The link carries no credential and nothing is sent to the server by showing it. It is
+  between two devices of one person: the receiver ignores a `book` that is not on its own
+  shelf, and a position older than the one it already holds.
+- The receiver adopts the position as its own reading, with the link's `at` as `readAt`,
+  and pushes it like any other (§4.5). That is how a place reaches the server on behalf of
+  a device that is offline; when that device is next online it sends the same reading
+  itself, which changes nothing.
+
 ## 5. How a client stays current
 
 This is the loop the contract is designed around. It is guidance, not a requirement.
@@ -262,3 +290,4 @@ file it already has.
 ## 6. Changes
 
 - **1.0** — first version.
+- **1.1** — the position handoff link (§4.6), and `telemetry` on the session (§3.1).

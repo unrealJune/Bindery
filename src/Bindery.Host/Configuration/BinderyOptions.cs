@@ -28,6 +28,13 @@ public sealed class BinderyOptions
 
     public int PageSize { get; set; } = 24;
 
+    /// <summary>
+    /// Base URL of an OpenTelemetry collector that reading apps are invited to send their
+    /// own diagnostics to (docs/CLIENT-API.md §3.1). Empty: clients are told nothing and
+    /// send nothing. Bindery itself never sends to it.
+    /// </summary>
+    public string? ClientTelemetryOtlp { get; set; }
+
     public AuthOptions Auth { get; set; } = new();
 
     public DownloadOptions Downloads { get; set; } = new();

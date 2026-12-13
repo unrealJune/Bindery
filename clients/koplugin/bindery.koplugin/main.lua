@@ -1,0 +1,969 @@
+--[[--
+Bindery for KOReader.
+
+Pairs this device with a Bindery server (docs/CLIENT-API.md), keeps a folder of the
+person's shelf in step with it — new books arrive, updated books are replaced, books
+taken off the shelf go — and carries the reading position between devices.
+
+It never forces Wi-Fi on. Syncing happens when the device is online anyway and when
+asked for; a position that could not be sent waits for the next time it can.
+]]
+
+local ConfirmBox = require("ui/widget/confirmbox")
+local DataStorage = require("datastorage")
+local Device = require("device")
+local Dispatcher = require("dispatcher")
+local Event = require("ui/event")
+local InfoMessage = require("ui/widget/infomessage")
+local LuaSettings = require("luasettings")
+local MultiInputDialog = require("ui/widget/multiinputdialog")
+local NetworkMgr = require("ui/network/manager")
+local Notification = require("ui/widget/notification")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local lfs = require("libs/libkoreader-lfs")
+local logger = require("logger")
+local util = require("util")
+local T = require("ffi/util").template
+local _ = require("gettext")
+
+local Api = require("binderyapi")
+local Locator = require("locator")
+local Policy = require("policy")
+local Shelf = require("shelf")
+local Telemetry = require("telemetry")
+
+local Bindery = WidgetContainer:extend{
+    name = "bindery",
+    settings_file = DataStorage:getSettingsDir() .. "/bindery.lua",
+}
+
+-- Shared by the file browser's instance and the reader's: one sync at a time, one store.
+local store
+local syncing = false
+local last_check = 0
+local offered_pairing = false
+local started_once = false
+local window -- set while Wi-Fi is on because this plugin turned it on: { at = …, reason = … }
+
+local UPLOAD_BATCH = 400
+local SESSION_EVERY = 24 * 60 * 60
+
+local PLUGIN_VERSION = "0.1.0"
+local CHECK_EVERY = 15 * 60   -- seconds between unprompted "has anything changed?" requests
+local PUSH_EVERY = 10 * 60    -- seconds between positions sent while reading
+
+local function settings()
+    if not store then
+        store = LuaSettings:open(Bindery.settings_file)
+    end
+    return store
+end
+
+local telemetry
+local function record(event, fields)
+    if not telemetry then
+        telemetry = Telemetry.new{
+            path = DataStorage:getDataDir() .. "/bindery-telemetry.jsonl",
+            enabled = settings():nilOrTrue("telemetry"),
+            probe = function()
+                local power = Device:getPowerDevice()
+                return {
+                    battery = power:getCapacity(),
+                    charging = power:isCharging() and true or false,
+                    wifi = NetworkMgr:isWifiOn() and true or false,
+                }
+            end,
+        }
+    end
+    telemetry:record(event, fields)
+end
+
+local function now_iso()
+    return os.date("!%Y-%m-%dT%H:%M:%SZ")
+end
+
+local function say(text, seconds)
+    UIManager:show(InfoMessage:new{ text = text, timeout = seconds })
+end
+
+local function note(text)
+    UIManager:show(Notification:new{ text = text })
+end
+
+-- ------------------------------------------------------------ pairing
+
+function Bindery:pairing()
+    local data = settings():readSetting("pairing")
+    if type(data) == "table" and data.server and data.token then return data end
+end
+
+function Bindery:api()
+    local pairing = self:pairing()
+    return pairing and Api.new(pairing.server, pairing.token)
+end
+
+function Bindery:books()
+    return settings():readSetting("books") or {}
+end
+
+function Bindery:defaultFolder()
+    local home = G_reader_settings:readSetting("home_dir") or Device.home_dir or lfs.currentdir()
+    return home:gsub("/+$", "") .. "/Bindery"
+end
+
+function Bindery:folder()
+    return settings():readSetting("folder") or self:defaultFolder()
+end
+
+--- Tries a server and token; on success stores them and makes the shelf folder home.
+function Bindery:pair(server, token, on_done)
+    local api = Api.new(server, token)
+    if not api.server or not token or token == "" then
+        say(_("That does not look like a server address and a token."))
+        return
+    end
+
+    NetworkMgr:runWhenOnline(function()
+        local session, why = api:session()
+        if not session then
+            say(why.kind == "unauthorized" and _("The server did not accept that token.") or why.message)
+            return
+        end
+
+        local folder = self:folder()
+        util.makePath(folder)
+
+        local store_ = settings()
+        store_:saveSetting("pairing", {
+            server = api.server,
+            token = token,
+            server_name = session.server and session.server.name or "Bindery",
+            account = session.account and session.account.displayName,
+            device = session.device and session.device.name,
+            telemetry_otlp = type(session.telemetry) == "table" and session.telemetry.otlp or nil,
+        })
+        store_:saveSetting("session_checked", os.time())
+        store_:saveSetting("folder", folder)
+        if not store_:has("previous_home") then
+            store_:saveSetting("previous_home", G_reader_settings:readSetting("home_dir") or false)
+        end
+        store_:delSetting("rejected")
+        store_:flush()
+
+        -- The shelf is where this device opens.
+        G_reader_settings:saveSetting("home_dir", folder)
+
+        note(T(_("Paired with %1"), session.server and session.server.name or api.server))
+        if on_done then on_done() end
+        self:sync(true)
+    end)
+end
+
+function Bindery:unpair(remove_books)
+    local store_ = settings()
+    if remove_books then
+        for _, held in pairs(self:books()) do
+            if held.path then os.remove(held.path) end
+        end
+        store_:delSetting("books")
+    end
+    local previous = store_:readSetting("previous_home")
+    if previous then
+        G_reader_settings:saveSetting("home_dir", previous)
+    end
+    for _, key in ipairs{ "pairing", "revision", "previous_home", "rejected", "last_sync", "pending", "session_checked" } do
+        store_:delSetting(key)
+    end
+    store_:flush()
+    self:refreshBrowser()
+end
+
+--- A pairing link left on the device — copied over USB, or sent with Quick Share — pairs
+-- without typing a token on an e-ink keyboard. The file is removed once it has been read.
+function Bindery:pairingFile()
+    local folders = { DataStorage:getDataDir(), Device.home_dir, G_reader_settings:readSetting("home_dir") }
+    for _, folder in pairs(folders) do
+        for _, name in ipairs{ "bindery.pair", "bindery-pair.txt" } do
+            local path = tostring(folder):gsub("/+$", "") .. "/" .. name
+            local handle = io.open(path, "r")
+            if handle then
+                local text = handle:read("*a") or ""
+                handle:close()
+                local server, token = Api.parsePairingLink(text)
+                if server then
+                    os.remove(path)
+                    return server, token
+                end
+            end
+        end
+    end
+end
+
+function Bindery:showPairing(touchmenu_instance)
+    local pairing = self:pairing()
+    local dialog
+    dialog = MultiInputDialog:new{
+        title = _("Pair with Bindery"),
+        fields = {
+            {
+                description = _("Server address, or a whole pairing link"),
+                text = pairing and pairing.server or "",
+                hint = "https://books.example.com",
+            },
+            {
+                description = _("Device token, from Bindery's feed tokens page"),
+                text = "",
+                hint = _("Token"),
+            },
+        },
+        buttons = {
+            {
+                {
+                    text = _("Cancel"),
+                    id = "close",
+                    callback = function() UIManager:close(dialog) end,
+                },
+                {
+                    text = _("Pair"),
+                    is_enter_default = true,
+                    callback = function()
+                        local fields = dialog:getFields()
+                        local server, token = Api.parsePairingLink(fields[1])
+                        if not server then
+                            server, token = fields[1], fields[2]
+                        end
+                        UIManager:close(dialog)
+                        self:pair(server, token, function()
+                            if touchmenu_instance then touchmenu_instance:updateItems() end
+                        end)
+                    end,
+                },
+            },
+        },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+-- ------------------------------------------------------------ the shelf
+
+function Bindery:refreshBrowser()
+    local ok, FileManager = pcall(require, "apps/filemanager/filemanager")
+    if ok and FileManager.instance then
+        FileManager.instance:onRefresh()
+    end
+end
+
+function Bindery:rejected()
+    settings():saveSetting("rejected", true)
+    settings():flush()
+    say(_("This device is no longer paired with Bindery, so nothing new will arrive. Your books still open. Pair again from the Bindery menu."))
+end
+
+--[[--
+Brings the folder in step with the server.
+
+@param interactive  true when the person asked: say what happened, and connect if needed.
+]]
+function Bindery:sync(interactive)
+    local api = self:api()
+    if not api then
+        if interactive then self:showPairing() end
+        return
+    end
+    if syncing then
+        if interactive then note(_("Already syncing")) end
+        return
+    end
+    if not NetworkMgr:isOnline() then
+        if interactive then
+            NetworkMgr:runWhenOnline(function() self:sync(true) end)
+        end
+        return
+    end
+
+    syncing = true
+    last_check = os.time()
+    local store_ = settings()
+    local started = os.time()
+    local fetched, failed, bytes = 0, 0, 0
+
+    local function finish(message, outcome)
+        syncing = false
+        store_:flush()
+        record("sync", {
+            seconds = os.time() - started, downloaded = fetched, bytes = bytes,
+            ok = failed == 0 and outcome ~= "failed", result = outcome or "synced", asked = interactive and true or false,
+        })
+        if message and interactive then note(message) end
+        self:afterSync(api, outcome ~= "failed")
+    end
+
+    local function fail(why)
+        finish(nil, "failed")
+        if why.kind == "unauthorized" then
+            self:rejected()
+        elseif interactive then
+            say(why.message, 4)
+        end
+    end
+
+    self:sendPending(api)
+
+    local library, why = api:library(store_:readSetting("revision"))
+    if library == nil then return fail(why) end
+    store_:delSetting("rejected")
+    if library == false then
+        store_:saveSetting("last_sync", os.time())
+        return finish(_("Your shelf is up to date"), "unchanged")
+    end
+
+    local listed
+    listed, why = api:books()
+    if not listed then return fail(why) end
+
+    local held = self:books()
+    local plan = Shelf.plan(held, listed)
+    local folder = self:folder()
+    util.makePath(folder)
+
+    -- The book being read is left alone: taking a file out from under the reader is how
+    -- a place gets lost. It is dealt with by the sync after the book is closed.
+    local open_file = self.ui and self.ui.document and self.ui.document.file
+    local deferred = 0
+
+    for _, id in ipairs(plan.remove) do
+        if held[id].path and held[id].path == open_file then
+            deferred = deferred + 1
+        else
+            if held[id].path then os.remove(held[id].path) end
+            held[id] = nil
+        end
+    end
+
+    local index = 0
+    local progress
+
+    local function step()
+        index = index + 1
+        local item = plan.download[index]
+
+        if not item then
+            if progress then UIManager:close(progress) end
+            store_:saveSetting("books", held)
+            -- Only a complete pass is remembered as this revision: anything that failed
+            -- is asked for again next time.
+            if failed == 0 and deferred == 0 then
+                store_:saveSetting("revision", library.revision)
+                store_:saveSetting("last_sync", os.time())
+            end
+            if fetched > 0 or #plan.remove > 0 then self:refreshBrowser() end
+
+            if failed > 0 then
+                finish()
+                if interactive then say(T(_("%1 of %2 books could not be downloaded. They will be tried again."), failed, #plan.download), 4) end
+            elseif fetched > 0 then
+                finish()
+                note(T(fetched == 1 and _("1 book arrived from Bindery") or _("%1 books arrived from Bindery"), fetched))
+            else
+                finish(_("Your shelf is up to date"))
+            end
+            return
+        end
+
+        if interactive then
+            if progress then UIManager:close(progress) end
+            progress = InfoMessage:new{ text = T(_("Downloading %1 of %2\n%3"), index, #plan.download, item.book.title or "") }
+            UIManager:show(progress)
+            UIManager:forceRePaint()
+        end
+
+        local before_open = held[item.book.id]
+        if before_open and before_open.path == open_file then
+            deferred = deferred + 1
+            return UIManager:nextTick(step)
+        end
+
+        local path = folder .. "/" .. Shelf.filename(item.book)
+        local size, problem = api:download(item.file.href, path, item.file.sizeBytes)
+
+        if size then
+            local before = held[item.book.id]
+            if before and before.path and before.path ~= path then os.remove(before.path) end
+            held[item.book.id] = {
+                path = path,
+                sha256 = item.file.sha256,
+                revision = item.book.revision,
+                title = item.book.title,
+            }
+            fetched = fetched + 1
+            bytes = bytes + size
+            store_:saveSetting("books", held)
+        else
+            failed = failed + 1
+            logger.warn("Bindery: could not download", item.book.id, problem.message)
+            if problem.kind == "unauthorized" then
+                if progress then UIManager:close(progress) end
+                store_:saveSetting("books", held)
+                finish(nil, "failed")
+                return self:rejected()
+            end
+        end
+
+        -- One book per turn of the event loop, so the screen and the buttons stay alive.
+        UIManager:nextTick(step)
+    end
+
+    step()
+end
+
+--- What rides along with a sync, while the radio is up anyway: the server's current word
+-- on telemetry, the telemetry itself, and switching Wi-Fi back off if this plugin is why
+-- it is on.
+function Bindery:afterSync(api, ok)
+    local store_ = settings()
+
+    if ok and os.time() - (store_:readSetting("session_checked") or 0) >= SESSION_EVERY then
+        local session = api:session()
+        local pairing = self:pairing()
+        if session and pairing then
+            pairing.telemetry_otlp = type(session.telemetry) == "table" and session.telemetry.otlp or nil
+            pairing.server_name = session.server and session.server.name or pairing.server_name
+            pairing.device = session.device and session.device.name or pairing.device
+            store_:saveSetting("pairing", pairing)
+            store_:saveSetting("session_checked", os.time())
+        end
+    end
+
+    if ok then self:uploadTelemetry() end
+
+    if window then self:closeWindow(ok) end
+    store_:flush()
+end
+
+--- Sends what has been recorded since the last upload to the collector the server
+-- named (docs/CLIENT-API.md §3.1). Only ever called when already online.
+function Bindery:uploadTelemetry()
+    local store_ = settings()
+    local pairing = self:pairing()
+    local endpoint = pairing and pairing.telemetry_otlp
+    if not endpoint or not telemetry or not store_:nilOrTrue("telemetry") or not store_:nilOrTrue("telemetry_upload") then
+        return
+    end
+
+    local install = store_:readSetting("install_id")
+    if not install then
+        math.randomseed(os.time() + math.floor(os.clock() * 1000000))
+        install = string.format("%08x%08x", math.random(0, 0x7fffffff), math.random(0, 0x7fffffff))
+        store_:saveSetting("install_id", install)
+    end
+
+    local batch, cursor = Telemetry.batch(telemetry:events(), store_:readSetting("uploaded"), UPLOAD_BATCH)
+    if #batch == 0 then return end
+
+    -- What is sending, never who: no token, no account, nothing about what is being read.
+    local body = Telemetry.otlp(batch, {
+        ["service.name"] = "bindery-koreader",
+        ["service.version"] = PLUGIN_VERSION,
+        ["device.model.name"] = tostring(Device.model or "unknown"),
+        ["device.id"] = install,
+    }, "bindery.koplugin")
+
+    if Api.post(endpoint:gsub("/+$", "") .. "/v1/logs", body) then
+        store_:saveSetting("uploaded", cursor)
+    end
+end
+
+-- ------------------------------------------------------------ turning Wi-Fi on to sync
+
+function Bindery:wifiMode()
+    return settings():readSetting("auto_wifi") or "smart"
+end
+
+--[[--
+Turns Wi-Fi on for a sync when `Policy` says it is worth it, and off again after.
+
+Only ever called when the device is awake for some other reason — a book was closed, it
+was woken, it was put on the charger. Nothing here wakes a sleeping device.
+]]
+function Bindery:autoSync(reason)
+    if not self:pairing() or settings():isTrue("rejected") or syncing or window then return end
+
+    local in_book = self.ui ~= nil and self.ui.document ~= nil and self:openBook() ~= nil
+
+    if NetworkMgr:isOnline() then
+        if in_book then return end -- already online: push and pull happen on their own
+        return self:syncIfDue()
+    end
+
+    local store_ = settings()
+    local power = Device:getPowerDevice()
+    local pending = store_:readSetting("pending")
+    local should, why = Policy.shouldConnect{
+        mode = self:wifiMode(),
+        reason = reason,
+        in_book = in_book,
+        now = os.time(),
+        wifi_on = NetworkMgr:isWifiOn() and true or false,
+        battery = power:getCapacity(),
+        charging = power:isCharging() and true or false,
+        pending = type(pending) == "table" and next(pending) ~= nil,
+        last_success = store_:readSetting("last_sync"),
+        last_attempt = store_:readSetting("auto_attempt"),
+        failures = store_:readSetting("auto_failures") or 0,
+    }
+    if not should then return end
+
+    window = { at = os.time(), reason = reason }
+    local mine = window
+    store_:saveSetting("auto_attempt", window.at)
+    store_:flush()
+    record("wifi_auto_on", { reason = reason, why = why })
+
+    NetworkMgr:enableWifi(function()
+        if window ~= mine then return end
+        if in_book then
+            -- A book is open: exchange its position and nothing else. Downloads would
+            -- hold up page turns, and the shelf can wait until the book is closed.
+            self:pull(false)
+            self:uploadTelemetry()
+            return self:closeWindow(true)
+        end
+        last_check = 0
+        self:sync(false)
+        -- A sync that could not start (the connection is there but the internet is not)
+        -- never reaches afterSync; the watchdog below closes the window instead.
+    end, false)
+
+    UIManager:scheduleIn(Policy.GIVE_UP_AFTER, function()
+        if window == mine and not syncing then self:closeWindow(false) end
+    end)
+end
+
+function Bindery:closeWindow(ok)
+    local opened = window
+    window = nil
+    if not opened then return end
+
+    local store_ = settings()
+    store_:saveSetting("auto_failures", ok and 0 or ((store_:readSetting("auto_failures") or 0) + 1))
+    record("wifi_auto_off", { seconds = os.time() - opened.at, ok = ok and true or false, reason = opened.reason })
+    NetworkMgr:disableWifi(nil, false)
+end
+
+--- A quiet check, at most every CHECK_EVERY seconds, and only when already online.
+function Bindery:syncIfDue()
+    if self:pairing() and not settings():isTrue("rejected")
+        and os.time() - last_check >= CHECK_EVERY and NetworkMgr:isOnline() then
+        self:sync(false)
+    end
+end
+
+-- ------------------------------------------------------------ reading positions
+
+--- The id of the Bindery book open in this reader, or nil.
+function Bindery:openBook()
+    if not self.ui or not self.ui.document then return nil end
+    local file = self.ui.document.file
+    for id, held in pairs(self:books()) do
+        if held.path == file then return id end
+    end
+end
+
+--- Where the reader is, as a locator. Reflowable books only: that is what a locator is for.
+function Bindery:place()
+    local ui = self.ui
+    if not ui or not ui.rolling or not ui.document then return nil end
+
+    local xpointer = ui.rolling:getLastProgress()
+    local total = ui.rolling:getLastPercent() or 0
+    local spine = Locator.spineOf(xpointer)
+    if not spine then
+        return { spineIndex = 0, progression = 0, totalProgression = total }
+    end
+
+    local first, after = self:fragmentPages(spine)
+    local page = ui.document:getCurrentPage() or first
+    return Locator.make(spine, page, first, after, total)
+end
+
+--- The first page of a spine item and of the one after it, on this screen.
+function Bindery:fragmentPages(spine)
+    local document = self.ui.document
+    local count = document:getPageCount() or 1
+
+    local function page_of(index)
+        local ok, page = pcall(document.getPageFromXPointer, document, Locator.fragment(index))
+        if ok and type(page) == "number" and page >= 1 then return page end
+    end
+
+    local first = page_of(spine) or 1
+    local after = page_of(spine + 1)
+    if not after or after <= first then after = count + 1 end
+    return first, after
+end
+
+function Bindery:sendPending(api)
+    local pending = settings():readSetting("pending")
+    if type(pending) ~= "table" then return end
+    for id, entry in pairs(pending) do
+        local sent, why = api:record(id, entry.locator, entry.read_at)
+        if sent or (why and why.kind == "not_found") then
+            pending[id] = nil
+            if sent then record("position_sent") end
+        elseif why and why.kind ~= "server" then
+            break -- offline or refused: nothing else will get through either
+        end
+    end
+    settings():saveSetting("pending", next(pending) and pending or nil)
+end
+
+--- Remembers where the reader is and sends it if the device is online. Never connects.
+function Bindery:push()
+    local id = self:openBook()
+    local api = self:api()
+    local locator = id and self:place()
+    if not api or not locator then return end
+
+    local pending = settings():readSetting("pending") or {}
+    pending[id] = { locator = locator, read_at = now_iso() }
+    settings():saveSetting("pending", pending)
+    self.last_push = os.time()
+
+    if NetworkMgr:isOnline() and not settings():isTrue("rejected") then
+        self:sendPending(api)
+    end
+    settings():flush()
+end
+
+--- Moves to where another device left off, when that is newer than here.
+function Bindery:pull(interactive)
+    local id = self:openBook()
+    local api = self:api()
+    if not id or not api or not self.ui.rolling then return end
+    if not NetworkMgr:isOnline() then
+        if interactive then NetworkMgr:runWhenOnline(function() self:pull(true) end) end
+        return
+    end
+
+    -- Send what this device read while it was offline first. The server keeps whichever
+    -- reading is newest by when it happened, so if another device has read further since,
+    -- that is what comes back below — and if not, this device's own place does.
+    self:sendPending(api)
+
+    local remote, why = api:position(id)
+    if remote == nil then
+        if interactive then say(why.message, 3) end
+        return
+    end
+
+    local here = self.ui.rolling:getLastPercent() or 0
+    if remote == false or not Locator.shouldFollow(remote, here) then
+        if interactive then note(_("Already at the newest position")) end
+        return
+    end
+
+    local locator = remote.locator
+    if type(locator) == "table" and type(locator.spineIndex) == "number" then
+        local first, after = self:fragmentPages(locator.spineIndex)
+        self.ui:handleEvent(Event:new("GotoPage", Locator.page(locator, first, after)))
+    else
+        self.ui:handleEvent(Event:new("GotoPercent", (remote.percentage or 0) * 100))
+    end
+
+    local device = remote.device and remote.device.name
+    note(device and T(_("Moved to where you were on %1"), device) or _("Moved to where you left off"))
+end
+
+-- ------------------------------------------------------------ KOReader's side
+
+--- Shows this device's place as a QR code, for a phone to pick up with no network at all
+-- (docs/CLIENT-API.md §4.6). The place is also queued, so it reaches the server whenever
+-- this device is next online, whether or not anything scans the code.
+function Bindery:handOff()
+    local id = self:openBook()
+    local locator = id and self:place()
+    if not locator then
+        say(_("Open a Bindery book first."))
+        return
+    end
+    self:push()
+
+    local pairing = self:pairing()
+    local link = Locator.handoff(id, locator, now_iso(), pairing and pairing.device)
+    local QRMessage = require("ui/widget/qrmessage")
+    local Screen = Device.screen
+    local side = math.floor(math.min(Screen:getWidth(), Screen:getHeight()) * 0.8)
+    UIManager:show(QRMessage:new{ text = link, width = side, height = side })
+    record("handoff_shown")
+end
+
+function Bindery:init()
+    if not started_once then
+        started_once = true
+        record("start")
+    end
+    self:onDispatcherRegisterActions()
+    self.ui.menu:registerToMainMenu(self)
+
+    if self.ui.document then return end -- the reader: onReaderReady takes it from here
+
+    -- The file browser: pair on first run, then keep the shelf fresh.
+    UIManager:scheduleIn(2, function()
+        if self:pairing() then
+            self:autoSync("browser")
+            return
+        end
+        local server, token = self:pairingFile()
+        if server then
+            self:pair(server, token)
+        elseif not offered_pairing then
+            offered_pairing = true
+            UIManager:show(ConfirmBox:new{
+                text = _("Pair this device with your Bindery server? Your shelf will download here and stay up to date."),
+                ok_text = _("Pair"),
+                cancel_text = _("Not now"),
+                ok_callback = function() self:showPairing() end,
+            })
+        end
+    end)
+end
+
+function Bindery:onDispatcherRegisterActions()
+    Dispatcher:registerAction("bindery_sync", { category = "none", event = "BinderySync", title = _("Bindery: sync shelf"), general = true })
+    Dispatcher:registerAction("bindery_handoff", { category = "none", event = "BinderyHandOff", title = _("Bindery: hand off to phone (QR)"), reader = true })
+    Dispatcher:registerAction("bindery_pull", { category = "none", event = "BinderyPull", title = _("Bindery: go to newest position"), reader = true })
+end
+
+function Bindery:onBinderySync()
+    self:sync(true)
+    return true
+end
+
+function Bindery:onBinderyHandOff()
+    self:handOff()
+    return true
+end
+
+function Bindery:onBinderyPull()
+    self:pull(true)
+    return true
+end
+
+function Bindery:onReaderReady()
+    if not self:openBook() then return end
+    record("book_opened")
+    -- After the reader has drawn its first page, so the jump is seen as one.
+    UIManager:scheduleIn(1, function() self:pull(false) end)
+end
+
+function Bindery:onPageUpdate()
+    if self.last_push and os.time() - self.last_push < PUSH_EVERY then return end
+    if not self.last_push then
+        self.last_push = os.time() -- opening a book is not reading it
+        return
+    end
+    if self:openBook() then
+        self:push()
+        -- A book can stay open for weeks: do not wait for it to be closed.
+        self:autoSync("reading")
+    end
+end
+
+function Bindery:onCloseDocument()
+    if self:openBook() then self:push() end
+    record("book_closed")
+    -- Anything that arrived for the shelf while reading — including a new version of
+    -- this very book — is fetched once the file is no longer open.
+    UIManager:scheduleIn(3, function()
+        last_check = 0
+        self:autoSync("book_closed")
+    end)
+end
+
+function Bindery:onSuspend()
+    if self.ui.document and self:openBook() then self:push() end
+    record("suspend")
+end
+
+function Bindery:onResume()
+    record("resume")
+    -- Give Wi-Fi a moment to come back before deciding there is none.
+    UIManager:scheduleIn(15, function()
+        if self.ui.document and self:openBook() and NetworkMgr:isOnline() then
+            self:pull(false)
+        else
+            self:autoSync("resume")
+        end
+    end)
+end
+
+function Bindery:onCharging()
+    record("charging")
+    -- On the charger is the one time a connection costs nothing that matters.
+    UIManager:scheduleIn(5, function() self:autoSync("charging") end)
+end
+
+function Bindery:onNotCharging()
+    record("not_charging")
+end
+
+function Bindery:onNetworkDisconnected()
+    record("wifi_disconnected")
+end
+
+function Bindery:onNetworkConnected()
+    record("wifi_connected")
+    if self.ui.document then
+        local api = self:api()
+        if api then self:sendPending(api); settings():flush() end
+    else
+        self:syncIfDue()
+    end
+end
+
+function Bindery:status()
+    local pairing = self:pairing()
+    if not pairing then return _("Not paired") end
+    if settings():isTrue("rejected") then return _("No longer paired: pair again") end
+
+    local count = 0
+    for _ in pairs(self:books()) do count = count + 1 end
+    local last = settings():readSetting("last_sync")
+    local when = last and os.date("%d %b %H:%M", last) or _("never")
+    return T(_("%1 · %2 books · synced %3"), pairing.server_name or pairing.server, count, when)
+end
+
+function Bindery:addToMainMenu(menu_items)
+    menu_items.bindery = {
+        text = _("Bindery"),
+        sorting_hint = "tools",
+        sub_item_table = {
+            {
+                text_func = function() return self:status() end,
+                keep_menu_open = true,
+                callback = function() say(self:status() .. "\n\n" .. T(_("Books are kept in %1"), self:folder())) end,
+                separator = true,
+            },
+            {
+                text = _("Sync now"),
+                enabled_func = function() return self:pairing() ~= nil end,
+                callback = function() self:sync(true) end,
+            },
+            {
+                text = _("Go to newest position"),
+                enabled_func = function() return self.ui.document ~= nil and self:openBook() ~= nil end,
+                callback = function() self:pull(true) end,
+            },
+            {
+                text = _("Hand off to phone (QR code)"),
+                enabled_func = function() return self.ui.document ~= nil and self:openBook() ~= nil end,
+                callback = function() self:handOff() end,
+                separator = true,
+            },
+            {
+                text = _("Turn Wi-Fi on to sync"),
+                sub_item_table = {
+                    {
+                        text = _("When useful"),
+                        help_text = _("When Wi-Fi is off, turn it on briefly to send your place after closing a book, and to check for new books a few times a day while the device is in use. It is turned off again straight after, and never on a low battery."),
+                        checked_func = function() return self:wifiMode() == "smart" end,
+                        radio = true,
+                        callback = function() settings():saveSetting("auto_wifi", "smart"); settings():flush() end,
+                    },
+                    {
+                        text = _("Only while charging"),
+                        checked_func = function() return self:wifiMode() == "charging" end,
+                        radio = true,
+                        callback = function() settings():saveSetting("auto_wifi", "charging"); settings():flush() end,
+                    },
+                    {
+                        text = _("Never"),
+                        checked_func = function() return self:wifiMode() == "off" end,
+                        radio = true,
+                        callback = function() settings():saveSetting("auto_wifi", "off"); settings():flush() end,
+                    },
+                },
+                separator = true,
+            },
+            {
+                text = _("Battery and sync report"),
+                keep_menu_open = true,
+                callback = function()
+                    record("report_viewed")
+                    say(Telemetry.describe(Telemetry.summarize(telemetry:events())))
+                end,
+            },
+            {
+                text = _("Record battery and sync telemetry"),
+                checked_func = function() return settings():nilOrTrue("telemetry") end,
+                callback = function()
+                    local on = not settings():nilOrTrue("telemetry")
+                    settings():saveSetting("telemetry", on)
+                    settings():flush()
+                    if telemetry then telemetry.enabled = on end
+                end,
+            },
+            {
+                text = _("Send telemetry to your server's collector"),
+                help_text = _("Battery level, sleep and wake, Wi-Fi and sync timings, sent when a sync happens anyway. Never your token, your account, or anything about what you read."),
+                enabled_func = function()
+                    local pairing = self:pairing()
+                    return pairing ~= nil and pairing.telemetry_otlp ~= nil and settings():nilOrTrue("telemetry")
+                end,
+                checked_func = function()
+                    local pairing = self:pairing()
+                    return pairing ~= nil and pairing.telemetry_otlp ~= nil and settings():nilOrTrue("telemetry_upload")
+                end,
+                callback = function()
+                    settings():saveSetting("telemetry_upload", not settings():nilOrTrue("telemetry_upload"))
+                    settings():flush()
+                end,
+            },
+            {
+                text = _("Clear telemetry"),
+                keep_menu_open = true,
+                callback = function()
+                    record("cleared")
+                    telemetry:clear()
+                    settings():delSetting("uploaded")
+                    note(_("Telemetry cleared"))
+                end,
+                separator = true,
+            },
+            {
+                text_func = function() return self:pairing() and _("Pair again") or _("Pair with a server") end,
+                keep_menu_open = true,
+                callback = function(touchmenu_instance) self:showPairing(touchmenu_instance) end,
+            },
+            {
+                text = _("Unpair"),
+                enabled_func = function() return self:pairing() ~= nil end,
+                keep_menu_open = true,
+                callback = function(touchmenu_instance)
+                    UIManager:show(ConfirmBox:new{
+                        text = _("Unpair this device from Bindery?\n\nYou can keep the books already downloaded, or remove them too."),
+                        ok_text = _("Unpair, keep books"),
+                        cancel_text = _("Cancel"),
+                        ok_callback = function()
+                            self:unpair(false)
+                            if touchmenu_instance then touchmenu_instance:updateItems() end
+                        end,
+                        other_buttons = {{
+                            {
+                                text = _("Unpair and remove books"),
+                                callback = function()
+                                    self:unpair(true)
+                                    if touchmenu_instance then touchmenu_instance:updateItems() end
+                                end,
+                            },
+                        }},
+                    })
+                end,
+            },
+        },
+    }
+end
+
+return Bindery
