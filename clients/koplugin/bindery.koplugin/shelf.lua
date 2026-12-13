@@ -82,4 +82,89 @@ function Shelf.plan(held, listed)
     return plan
 end
 
+--- Seconds since 1970 for an ISO 8601 UTC time ("2026-12-11T22:14:03Z"), or nil.
+function Shelf.time(iso)
+    if type(iso) ~= "string" then return nil end
+    local y, m, d, H, M, S = iso:match("^(%d+)-(%d+)-(%d+)T(%d+):(%d+):(%d+)")
+    if not y then return nil end
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    -- Days from the civil date, without asking the device what time zone it is in.
+    if m <= 2 then y = y - 1 end
+    local era = math.floor(y / 400)
+    local yoe = y - era * 400
+    local doy = math.floor((153 * (m + (m > 2 and -3 or 9)) + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    return (era * 146097 + doe - 719468) * 86400 + tonumber(H) * 3600 + tonumber(M) * 60 + tonumber(S)
+end
+
+Shelf.FINISHED = 0.99
+
+--[[--
+What the server knows about reading done on any of the person's devices, for the books
+held here, keyed by where each book is on this device.
+
+@param held       id -> { path = … }, the books on this device
+@param positions  the items of `GET /progress` (docs/CLIENT-API.md §4.3)
+@return by_path   path -> { percent = 0..1 or nil, time = seconds, finished = bool, mine = bool }
+@return recent    { { file = path, time = seconds }, … } newest first
+]]
+function Shelf.readElsewhere(held, positions)
+    local by_path, recent = {}, {}
+    for _, position in ipairs(positions or {}) do
+        local book = type(position) == "table" and held[position.bookId]
+        local time = type(position) == "table" and Shelf.time(position.readAt)
+        if book and book.path and time then
+            local percent = type(position.percentage) == "number" and position.percentage
+                or (type(position.locator) == "table" and type(position.locator.totalProgression) == "number"
+                    and position.locator.totalProgression)
+                or nil
+            if percent then percent = math.max(0, math.min(1, percent)) end
+            by_path[book.path] = {
+                percent = percent, time = time,
+                finished = percent ~= nil and percent >= Shelf.FINISHED,
+                mine = position.mine == true,
+            }
+            recent[#recent + 1] = { file = book.path, time = time }
+        end
+    end
+    table.sort(recent, function(a, b)
+        if a.time ~= b.time then return a.time > b.time end
+        return a.file < b.file
+    end)
+    return by_path, recent
+end
+
+--- KOReader plugins that are other ways of getting books onto the device or of syncing
+-- where you are. With Bindery as the whole library they are only more menus.
+Shelf.REDUNDANT_PLUGINS = { "opds", "kosync", "calibre", "cloudstorage", "newsdownloader", "wallabag", "movetoarchive", "hello" }
+
+--[[--
+The KOReader settings that make Bindery the whole library, and how to undo them.
+
+@param current  { plugins_disabled = table or nil, lock_home_folder = …, start_with = … }
+@return wanted  the same three settings as they should be
+@return undo    what to put back: { plugins = { name = true for those this turned off }, lock_home_folder = …, start_with = … }
+]]
+function Shelf.focus(current)
+    local disabled, turned_off = {}, {}
+    for name, value in pairs(current.plugins_disabled or {}) do disabled[name] = value end
+    for _, name in ipairs(Shelf.REDUNDANT_PLUGINS) do
+        if not disabled[name] then
+            disabled[name] = true
+            turned_off[name] = true
+        end
+    end
+    return { plugins_disabled = disabled, lock_home_folder = true, start_with = "filemanager" },
+        { plugins = turned_off, lock_home_folder = current.lock_home_folder or false, start_with = current.start_with or false }
+end
+
+--- The settings after undoing `Shelf.focus`. Plugins the person had off already stay off.
+function Shelf.unfocus(current, undo)
+    local disabled = {}
+    for name, value in pairs(current.plugins_disabled or {}) do
+        if not (undo.plugins or {})[name] then disabled[name] = value end
+    end
+    return { plugins_disabled = disabled, lock_home_folder = undo.lock_home_folder or nil, start_with = undo.start_with or nil }
+end
+
 return Shelf

@@ -20,10 +20,13 @@ end
 --- Zero-based spine index of an xpointer, or nil when it does not name one.
 function Locator.spineOf(xpointer)
     if type(xpointer) ~= "string" then return nil end
-    local index = xpointer:match("^/body/DocFragment%[(%d+)%]")
+    -- The engine writes the root step with or without its index: /body/… or /body[1]/…
+    local rest = xpointer:match("^/body%[1%](/DocFragment.*)$") or xpointer:match("^/body(/DocFragment.*)$")
+    if not rest then return nil end
+    local index = rest:match("^/DocFragment%[(%d+)%]")
     if index then return tonumber(index) - 1 end
     -- A book with a single spine item has no index on the step.
-    if xpointer:match("^/body/DocFragment[/%.]") or xpointer == "/body/DocFragment" then return 0 end
+    if rest:match("^/DocFragment[/%.]") or rest == "/DocFragment" then return 0 end
     return nil
 end
 

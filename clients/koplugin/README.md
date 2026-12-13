@@ -23,6 +23,13 @@ Library then shows the Bindery folder as the shelf.
 - **Reading position.** Opening a Bindery book moves to wherever another device left off,
   if that is newer. Closing the book, sleeping the device, and every ten minutes of reading
   record this device's place.
+- **Only Bindery.** Pairing offers to make Bindery the device's whole library: KOReader
+  opens on the shelf and stays in it, and its other ways of getting books or syncing a
+  place (OPDS, Calibre, cloud storage, news, Wallabag, KOSync) are switched off. *Only
+  Bindery on this device* in the menu undoes it, putting back exactly what it changed.
+- **Reading done elsewhere shows on Home (with ZenOS).** If ZenOS is installed, the plugin
+  registers as one of its book sources: a book read on the phone shows as being read, with
+  its percentage, in Home's reading list and on its cover, before it is ever opened here.
 - **Offline first.** A place read with no network is kept with the time it was read and
   sent when the device is next online. The server keeps whichever reading is newest by
   that time, so a phone that read further in between is not overruled — the reader moves
@@ -92,3 +99,39 @@ cd clients/koplugin && luajit spec/run.lua
   must offer to open `bindery://` links.
 - It does not wake the device or its Wi-Fi to sync; a Kindle asleep stays asleep.
 - Pairing by a short code shown on the reader would need a new endpoint in the client API.
+
+## The lean build
+
+`tools/lean.sh <unpacked koreader folder> [extra plugin folders…]` turns a stock KOReader
+into the Bindery reader. It installs this plugin, removes every bundled plugin except the
+seven a reading-only device needs (covers, gestures, statistics, sleep and standby,
+frontlight schedules), and marks the build so pairing makes Bindery the whole library
+without asking. KOReader's own code is not edited, so a newer KOReader goes through the
+same script. Pass ZenOS's and kindshare's plugin folders as extras to include them.
+
+Measured in KOReader's macOS emulator (v2026.07.2 nightly), opening the same book:
+
+| | Plugins started per book opened | Lua memory after opening |
+| --- | --- | --- |
+| Stock KOReader + this plugin | 33 | about 10.2 MB |
+| *Only Bindery* switched on | 26 | about 9.6 MB |
+| Lean build | 7 | about 8.2 MB |
+
+Those are counts and memory, not battery: what the lean build saves on a Kindle is for
+the telemetry to show.
+
+## Running it without a Kindle
+
+KOReader's macOS and Linux builds run the plugin as it is. With `KO_HOME` pointing at an
+empty folder (so nothing of yours is touched), `SDL_VIDEODRIVER=dummy` for no window, and
+`tools/harness-patch.lua` copied to `$KO_HOME/patches/2-harness.lua`, a Lua script named
+by `KO_HARNESS` can drive it — pair, open a book, take screenshots, quit:
+
+```lua
+local H = ...
+H.at(6, function() H.shot("shelf") end)   -- seconds after start; saved under $KO_SHOTS
+H.quit(8)
+```
+
+A local server for it to talk to: `Bindery__Auth__Mode=None dotnet run --project
+src/Bindery.Host`, and a `bindery.pair` file in `$KO_HOME` holding a pairing link.
