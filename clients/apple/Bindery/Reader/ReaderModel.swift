@@ -1,0 +1,187 @@
+import BinderyKit
+import SwiftUI
+
+/// Where the reader is right now. Pages are this screen's; the rest is the book's.
+struct Place: Equatable {
+    var spineIndex = 0
+    var progression = 0.0
+    var page = 0
+    var pages = 1
+}
+
+/// One open book: its file, where the reader is in it, and when to save that.
+@Observable
+final class ReaderModel {
+    enum Phase: Equatable { case loading, failed(String), ready }
+
+    private(set) var phase = Phase.loading
+    private(set) var title = ""
+    private(set) var epub: Epub?
+    private(set) var place = Place()
+    /// A later position from another of the person's devices, offered rather than imposed.
+    private(set) var offer: PositionRecord?
+    /// False while a chapter is being laid out, so it never flashes its first page.
+    private(set) var chapterShown = false
+    var chromeShown = false
+
+    let web = ReaderWeb()
+    let bookID: String
+    @ObservationIgnored private let app: AppModel
+    @ObservationIgnored private var moved = false
+    @ObservationIgnored private var begun = false
+    @ObservationIgnored private var unsaved: PositionRecord?
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored var openExternal: (URL) -> Void = { _ in }
+
+    init(bookID: String, app: AppModel) {
+        self.bookID = bookID
+        self.app = app
+
+        web.events.progress = { [weak self] in self?.onProgress($0, $1, $2, $3, $4) }
+        web.events.edge = { [weak self] in self?.onEdge($0) }
+        web.events.tap = { [weak self] in withAnimation(.smooth(duration: 0.25)) { self?.chromeShown.toggle() } }
+        web.events.internalLink = { [weak self] in self?.go($0, 0, anchor: $1) }
+        web.events.externalLink = { [weak self] in self?.openExternal($0) }
+        web.events.ready = { [weak self] in withAnimation(.easeOut(duration: 0.18)) { self?.chapterShown = true } }
+    }
+
+    func open() async {
+        let file = app.shelf.files.epub(bookID)
+        guard let book = app.shelf.book(bookID), app.shelf.files.exists(file) else {
+            phase = .failed("This book isn't on the device yet.")
+            return
+        }
+
+        let opened: Epub
+        do {
+            opened = try await Task.detached { try Epub.open(file) }.value
+        } catch {
+            phase = .failed(error.localizedDescription)
+            return
+        }
+
+        epub = opened
+        web.epub = opened
+        title = book.title
+        app.shelf.markOpened(bookID)
+
+        let start = app.shelf.position(bookID).map(opened.resolve) ?? (0, 0)
+        place = Place(spineIndex: start.0, progression: start.1)
+        phase = .ready
+
+        // Asked after the book is on screen: reading never waits for the network.
+        offer = await app.sync.newerElsewhere(bookID)
+    }
+
+    /// Shows the first chapter. Called once the screen has told the web view how a page
+    /// should look, so the chapter is laid out right the first time.
+    func begin() {
+        guard !begun, phase == .ready else { return }
+        begun = true
+        web.load(place.spineIndex, progression: place.progression)
+    }
+
+    // ------------------------------------------------------------------ where
+
+    var totalProgression: Double {
+        epub?.totalProgression(spineIndex: place.spineIndex, progression: place.progression) ?? 0
+    }
+
+    var chapterTitle: String? { epub?.chapterTitle(at: place.spineIndex) }
+
+    func chapterTitle(atTotal total: Double) -> String {
+        guard let epub else { return "" }
+        let index = epub.locate(total).spineIndex
+        return epub.chapterTitle(at: index) ?? "Section \(index + 1) of \(epub.spine.count)"
+    }
+
+    var canGoBack: Bool { place.spineIndex > 0 }
+    var canGoForward: Bool { place.spineIndex < (epub?.spine.count ?? 1) - 1 }
+
+    private func onProgress(_ spineIndex: Int, _ progression: Double, _ page: Int, _ pages: Int, _ byReader: Bool) {
+        place = Place(spineIndex: spineIndex, progression: progression, page: page, pages: pages)
+
+        // A report that only says "the chapter finished laying out" is not reading, and
+        // must not stamp the position as newer than the one another device holds.
+        if byReader || moved {
+            moved = false
+            remember(spineIndex, progression)
+        }
+    }
+
+    private func onEdge(_ direction: Int) {
+        chapter(direction, landing: direction < 0 ? 1 : 0)
+    }
+
+    /// To the next or previous chapter; from a page turn, arriving at the near end of it.
+    func chapter(_ direction: Int, landing: Double = 0) {
+        guard let epub else { return }
+        let next = place.spineIndex + direction
+        guard epub.spine.indices.contains(next) else { return }
+        go(next, landing, anchor: nil)
+    }
+
+    func go(_ spineIndex: Int, _ progression: Double, anchor: String?) {
+        moved = true
+        if spineIndex == web.spineIndex {
+            if let anchor { web.anchor(anchor) } else { web.goTo(progression) }
+            return
+        }
+        chapterShown = false
+        place = Place(spineIndex: spineIndex, progression: progression)
+        web.load(spineIndex, progression: progression, anchor: anchor)
+    }
+
+    /// To a fraction of the whole book — the scrubber.
+    func seek(_ total: Double) {
+        guard let (index, progression) = epub?.locate(total) else { return }
+        go(index, progression, anchor: nil)
+    }
+
+    func acceptOffer() {
+        guard let offered = offer, let epub else { return }
+        offer = nil
+        let (index, progression) = epub.resolve(offered)
+        go(index, progression, anchor: nil)
+    }
+
+    func dismissOffer() { offer = nil }
+
+    // ------------------------------------------------------------------ saving
+
+    private func remember(_ spineIndex: Int, _ progression: Double) {
+        guard let epub, epub.spine.indices.contains(spineIndex) else { return }
+        unsaved = PositionRecord(
+            bookID: bookID, href: epub.spine[spineIndex].href, spineIndex: spineIndex, progression: progression,
+            totalProgression: epub.totalProgression(spineIndex: spineIndex, progression: progression), readAt: .now, dirty: true
+        )
+
+        // Page turns come in bursts; one write after the burst is plenty.
+        saving?.cancel()
+        saving = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            self?.write()
+        }
+    }
+
+    private func write() {
+        guard let position = unsaved else { return }
+        unsaved = nil
+        app.shelf.setPosition(position)
+    }
+
+    /// The reader is pausing — the app is leaving the screen. Save now and send it on its way.
+    func flush() {
+        saving?.cancel()
+        write()
+        app.shelf.flush()
+        let sync = app.sync
+        Task { await sync.pushPositions() }
+    }
+
+    func close() {
+        flush()
+        web.close()
+    }
+}

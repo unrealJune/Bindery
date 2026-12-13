@@ -49,6 +49,7 @@ deploy/docker-compose.yml   Local dev, mirrors the chart's shape
 docs/PLUGIN-PROTOCOL.md     Normative contract. Change this before changing code.
 docs/CLIENT-API.md          Normative contract for native reading apps (`/client/v1`).
 clients/android/            The Android reader: Kotlin, Compose, Material 3 Expressive
+clients/apple/              The iPhone, iPad and Mac reader: one SwiftUI target + `BinderyKit`
 ```
 
 ### Which language goes where
@@ -127,7 +128,7 @@ Breaking the protocol means bumping `protocolVersion` and stating the migration 
 ## Client API changes
 
 `docs/CLIENT-API.md` (and its machine-readable twin, `docs/client-api.openapi.yaml`) is the
-contract between the host and native reading apps, starting with `clients/android/`. It is
+contract between the host and native reading apps: `clients/android/` and `clients/apple/`. It is
 normative in the same way as the plugin protocol: spec first, then `ClientApiTests`, then
 the host (`Endpoints/ClientApiEndpoints.cs`), then the clients.
 
@@ -145,6 +146,13 @@ the host (`Endpoints/ClientApiEndpoints.cs`), then the clients.
 ```bash
 cd clients/android && ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
+
+```bash
+cd clients/apple && (cd BinderyKit && swift test) && Tools/build.sh   # needs Xcode 27+
+```
+
+The Apple client keeps everything that is not UI in the `BinderyKit` package so it can be
+tested without a simulator; put wire types, sync and EPUB changes there, not in the app.
 
 ## Plugin UIs
 
