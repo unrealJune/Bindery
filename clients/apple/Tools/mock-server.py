@@ -164,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
             return None if parts[:2] == ["client", "v1"] else self.reply(404, {"error": "not_found", "message": "No such thing."})
         rest = parts[2:]
         if rest in ([], [""]):
-            return self.reply(200, {"api": {"version": "1.1"}, "server": {"name": "Mock Bindery", "version": "0.0"}, "account": {"displayName": "June"},
+            return self.reply(200, {"api": {"version": "1.1"}, "server": {"name": "Mock Bindery", "version": "0.0"}, "account": {"displayName": "Robin"},
                                     "device": {"id": "this", "name": "Simulator"}, "capabilities": ["progress"]})
         if rest == ["library"]:
             revision = self.shelf.revision()
