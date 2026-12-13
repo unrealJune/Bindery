@@ -96,4 +96,33 @@ class SyncMappingTest {
         assertTrue(converted.contains("café"))
         assertTrue(converted.contains("encoding=\"utf-8\""))
     }
+
+    @Test fun `a handoff link becomes this device's own position, still to be pushed`() {
+        val link = "bindery://position?book=6f1d-22&spine=4&p=0.5000&t=0.1235&at=2026-12-13T10%3A00%3A00Z&from=June%27s%20Kindle"
+        val handoff = app.bindery.data.Handoff.parse(link, now = Long.MAX_VALUE)!!
+        val row = handoff.toRow()
+
+        assertEquals("6f1d-22", row.bookId)
+        assertEquals(4, row.spineIndex)
+        assertEquals(0.5, row.progression, 1e-9)
+        assertEquals(0.1235, row.totalProgression, 1e-9)
+        assertEquals(java.time.Instant.parse("2026-12-13T10:00:00Z").toEpochMilli(), row.readAt)
+        assertEquals("June's Kindle", row.deviceName)
+        assertTrue(row.dirty)
+    }
+
+    @Test fun `a handoff from a clock that is ahead is not newer than now`() {
+        val handoff = app.bindery.data.Handoff.parse("bindery://position?book=b&spine=0&p=0&t=0&at=2099-01-01T00:00:00Z", now = 1_000)!!
+        assertEquals(1_000, handoff.readAt)
+    }
+
+    @Test fun `a link that is not a whole handoff is ignored`() {
+        val parse = { link: String? -> app.bindery.data.Handoff.parse(link) }
+        assertNull(parse(null))
+        assertNull(parse("bindery://pair?server=x&token=y"))
+        assertNull(parse("bindery://position?book=b&spine=0&p=0.5&t=0.5"))
+        assertNull(parse("bindery://position?book=b&spine=-1&p=0.5&t=0.5&at=2026-12-13T10:00:00Z"))
+        assertNull(parse("bindery://position?book=b&spine=0&p=1.5&t=0.5&at=2026-12-13T10:00:00Z"))
+        assertNull(parse("bindery://position?spine=0&p=0.5&t=0.5&at=2026-12-13T10:00:00Z"))
+    }
 }

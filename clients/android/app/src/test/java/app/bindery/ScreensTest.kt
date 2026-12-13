@@ -79,6 +79,10 @@ class ScreensTest {
 
     @Test fun libraryLight() = once("library", false) { LibraryContent(shelf, SyncState(), mapOf("5" to 0.4f), pairing, now - 600_000, {}, {}, {}, {}, {}) }
     @Test fun libraryDark() = once("library", true) { LibraryContent(shelf, SyncState(), mapOf("5" to 0.4f), pairing, now - 600_000, {}, {}, {}, {}, {}) }
+    @Test fun libraryTag() = once("library-tag", false) {
+        val tag = shelf.flatMap { it.book.tags }.firstOrNull()
+        LibraryContent(shelf, SyncState(), emptyMap(), pairing, now - 600_000, {}, {}, {}, {}, {}, tag = tag)
+    }
     @Test fun libraryEmpty() = once("library-empty", false) { LibraryContent(emptyList(), SyncState(), emptyMap(), pairing, now, {}, {}, {}, {}, {}) }
 
     @Test fun bookLight() = once("book", false) { BookContent(shelf[0], null, {}, {}, {}, {}) }

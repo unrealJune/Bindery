@@ -41,6 +41,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.TextField
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.foundation.layout.width
@@ -128,6 +129,8 @@ fun LibraryScreen(
     onDetails: (String) -> Unit,
     onSettings: () -> Unit,
     onPair: () -> Unit,
+    tag: String? = null,
+    onTag: (String?) -> Unit = {},
     model: LibraryViewModel = viewModel(),
 ) {
     val books by model.books.collectAsStateWithLifecycle()
@@ -144,7 +147,7 @@ fun LibraryScreen(
         }
     }
 
-    LibraryContent(books, sync, downloads, pairing, lastSync, model::refresh, onRead, onDetails, onSettings, onPair)
+    LibraryContent(books, sync, downloads, pairing, lastSync, model::refresh, onRead, onDetails, onSettings, onPair, tag, onTag)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -160,6 +163,8 @@ fun LibraryContent(
     onDetails: (String) -> Unit,
     onSettings: () -> Unit,
     onPair: () -> Unit,
+    tag: String? = null,
+    onTag: (String?) -> Unit = {},
 ) {
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -169,13 +174,35 @@ fun LibraryContent(
     if (!sync.running) pulled = false
 
     val all = books.orEmpty()
-    val shown = remember(all, query, filter) {
+    val grid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+
+    // The field is the first thing in the grid, so it only exists once the grid is at the
+    // top: go there first, or there is nothing to give the keyboard to.
+    LaunchedEffect(searching) {
+        if (searching) {
+            grid.scrollToItem(0)
+            runCatching { searchFocus.requestFocus() }
+            keyboard?.show()
+        }
+    }
+
+    // The tags worth offering: the ones most books share, with the chosen one always there.
+    val tags = remember(all, tag) {
+        val counted = all.flatMap { it.book.tags }.groupingBy { it }.eachCount()
+        val common = counted.entries.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+            .take(40).map { it.key }
+        if (tag != null && tag !in common) listOf(tag) + common else common
+    }
+
+    val shown = remember(all, query, filter, tag) {
         all.filter { item ->
             val book = item.book
             val matches = query.isBlank() || book.title.contains(query, true) ||
                 book.authors.any { it.contains(query, true) } || book.seriesName?.contains(query, true) == true ||
                 book.tags.any { it.contains(query, true) }
-            matches && when (filter) {
+            matches && (tag == null || book.tags.any { it.equals(tag, true) }) && when (filter) {
                 Filter.ALL -> true
                 Filter.UPDATED -> book.hasNewContent
                 Filter.UNREAD -> item.progress == null
@@ -233,6 +260,7 @@ fun LibraryContent(
             },
         ) {
             LazyVerticalGrid(
+                state = grid,
                 columns = GridCells.Adaptive(minSize = 108.dp),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -260,17 +288,21 @@ fun LibraryContent(
                             placeholder = { Text("Search your shelf") },
                             leadingIcon = { Icon(Icons.Rounded.Search, null) },
                             singleLine = true, shape = CircleShape,
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                imeAction = androidx.compose.ui.text.input.ImeAction.Search,
+                            ),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { keyboard?.hide() }),
                             colors = TextFieldDefaults.colors(
                                 focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
                                 focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
                         )
                     }
                 }
 
-                if (recent.isNotEmpty() && query.isBlank() && filter == Filter.ALL) {
+                if (recent.isNotEmpty() && query.isBlank() && filter == Filter.ALL && tag == null) {
                     item(key = "hero", span = wide) { ContinueHero(recent.first(), onRead) }
                     if (recent.size > 1) item(key = "recent", span = wide) { RecentlyRead(recent.drop(1), onRead) }
                 }
@@ -282,6 +314,22 @@ fun LibraryContent(
                             Filter.entries.map { it to if (it == Filter.UPDATED && fresh > 0) "${it.label} · $fresh" else it.label },
                             filter, { filter = it }, Modifier.padding(top = 4.dp),
                         )
+                    }
+                }
+
+                if (tags.isNotEmpty()) {
+                    item(key = "tags", span = wide) {
+                        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(tags.size, key = { tags[it] }) { index ->
+                                val name = tags[index]
+                                androidx.compose.material3.FilterChip(
+                                    selected = name == tag,
+                                    onClick = { onTag(if (name == tag) null else name) },
+                                    label = { Text(name, maxLines = 1) },
+                                    shape = CircleShape,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -299,6 +347,7 @@ fun LibraryContent(
                         Empty(
                             if (all.isEmpty()) "Your shelf is empty" else "Nothing matches",
                             if (all.isEmpty()) "Add a book in Bindery and it will appear here, downloaded and ready to read offline."
+                            else if (tag != null) "Nothing tagged $tag matches. Tap the tag again to clear it."
                             else "Try a different search or filter.",
                             busy = all.isEmpty() && sync.running,
                         )

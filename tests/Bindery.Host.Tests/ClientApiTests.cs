@@ -43,9 +43,23 @@ public sealed class ClientApiTests(BinderyFixture fixture)
     {
         var session = await fixture.Client.GetFromJsonAsync<JsonElement>("/client/v1/");
 
-        Assert.Equal("1.0", session.GetProperty("api").GetProperty("version").GetString());
+        Assert.Equal("1.1", session.GetProperty("api").GetProperty("version").GetString());
         Assert.Contains("progress", session.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()));
         Assert.NotEqual(Guid.Empty, session.GetProperty("device").GetProperty("id").GetGuid());
+        // No collector is configured here, so clients are told nothing about one.
+        Assert.False(session.TryGetProperty("telemetry", out _));
+    }
+
+    [Theory]
+    [InlineData("https://otlp.example.com/", "https://otlp.example.com")]
+    [InlineData(" https://otlp.example.com/base ", "https://otlp.example.com/base")]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    [InlineData("otlp.example.com", null)]
+    [InlineData("javascript:alert(1)", null)]
+    public void Only_a_whole_web_address_is_offered_to_clients_for_telemetry(string? configured, string? offered)
+    {
+        Assert.Equal(offered, Bindery.Host.Endpoints.TelemetryInfo.From(configured)?.Otlp);
     }
 
     [Fact]

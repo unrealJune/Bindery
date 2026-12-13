@@ -79,6 +79,10 @@ persistence:
 
 bindery:
   catalogTitle: Bindery
+  # Base URL of an OpenTelemetry collector (OTLP/HTTP) that reading apps are invited to
+  # send their own diagnostics to: battery, sync timings, errors. Never titles or tokens.
+  # Empty: clients are told nothing and send nothing.
+  clientTelemetryOtlp: ""
   catalogSubtitle: A small self-hosted library
   publicBaseUrl: ""
   pageSize: 24

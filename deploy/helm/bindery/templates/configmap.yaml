@@ -6,6 +6,9 @@ metadata:
     {{- include "bindery.labels" . | nindent 4 }}
 data:
   Bindery__CatalogTitle: {{ .Values.bindery.catalogTitle | quote }}
+  {{- with .Values.bindery.clientTelemetryOtlp }}
+  Bindery__ClientTelemetryOtlp: {{ . | quote }}
+  {{- end }}
   Bindery__CatalogSubtitle: {{ .Values.bindery.catalogSubtitle | quote }}
   Bindery__DataPath: "/data"
   Bindery__LibraryPath: "/library"

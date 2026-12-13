@@ -28,7 +28,7 @@ public static class ClientApiEndpoints
 
     public const string V1 = Prefix + "/v1";
 
-    public const string ApiVersion = "1.0";
+    public const string ApiVersion = "1.1";
 
     private const int MaxHrefLength = 400;
 
@@ -49,7 +49,8 @@ public static class ClientApiEndpoints
                 new ServerInfo(options.Value.CatalogTitle, ThisAssembly.Version),
                 new AccountInfo(person?.DisplayName),
                 new DeviceInfo(ReadProgressService.TokenIdOf(user), isToken ? user.Identity?.Name : null),
-                ["progress"]));
+                ["progress"],
+                TelemetryInfo.From(options.Value.ClientTelemetryOtlp)));
         });
 
         api.MapGet("/library", async (HttpContext context, ClaimsPrincipal user, ClientShelf shelf, CancellationToken ct) =>
@@ -160,7 +161,24 @@ public static class ClientApiEndpoints
 
 public sealed record ErrorView(string Error, string Message);
 
-public sealed record SessionView(ApiInfo Api, ServerInfo Server, AccountInfo Account, DeviceInfo Device, IReadOnlyList<string> Capabilities);
+public sealed record SessionView(
+    ApiInfo Api,
+    ServerInfo Server,
+    AccountInfo Account,
+    DeviceInfo Device,
+    IReadOnlyList<string> Capabilities,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    TelemetryInfo? Telemetry);
+
+/// <summary>Where clients may send their own diagnostics (docs/CLIENT-API.md §3.1).</summary>
+public sealed record TelemetryInfo(string Otlp)
+{
+    /// <summary>Only a whole http(s) address is passed on; anything else is as good as unset.</summary>
+    public static TelemetryInfo? From(string? configured) =>
+        Uri.TryCreate(configured?.Trim(), UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+            ? new TelemetryInfo(uri.ToString().TrimEnd('/'))
+            : null;
+}
 
 public sealed record ApiInfo(string Version);
 
