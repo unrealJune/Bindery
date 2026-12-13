@@ -205,5 +205,51 @@ do
     check("backoff doubles and is capped", Policy.backoff(0) == 0 and Policy.backoff(1) == 900 and Policy.backoff(2) == 1800 and Policy.backoff(20) == 24 * HOUR)
 end
 
+-- reading done elsewhere, and "only Bindery"
+do
+    local Shelf = require("shelf")
+    check("an ISO time is read as UTC", Shelf.time("1970-01-01T00:00:00Z") == 0
+        and Shelf.time("2026-12-11T22:14:03Z") == 1797027243 and Shelf.time("2024-02-29T12:00:00.5Z") == 1709208000)
+    check("nonsense is not a time", Shelf.time("yesterday") == nil and Shelf.time(nil) == nil)
+
+    local held = { a = { path = "/b/A.epub" }, b = { path = "/b/B.epub" }, c = {} }
+    local by_path, recent = Shelf.readElsewhere(held, {
+        { bookId = "a", readAt = "2026-12-10T10:00:00Z", percentage = 0.25, mine = false },
+        { bookId = "b", readAt = "2026-12-11T10:00:00Z", locator = { totalProgression = 0.995 }, mine = true },
+        { bookId = "c", readAt = "2026-12-12T10:00:00Z", percentage = 0.5 },
+        { bookId = "gone", readAt = "2026-12-12T10:00:00Z", percentage = 0.5 },
+        { bookId = "a" },
+    })
+    check("a position is known by the book's path", by_path["/b/A.epub"].percent == 0.25 and not by_path["/b/A.epub"].finished)
+    check("the end of a book is finished", by_path["/b/B.epub"].finished and by_path["/b/B.epub"].mine)
+    check("books not on this device are left out", #recent == 2)
+    check("the newest reading is first", recent[1].file == "/b/B.epub" and recent[2].file == "/b/A.epub")
+    check("no positions is nothing", next((Shelf.readElsewhere(held, nil))) == nil)
+
+    local wanted, undo = Shelf.focus{ plugins_disabled = { opds = true, terminal = true }, start_with = "last" }
+    check("focus turns off the other ways of getting books", wanted.plugins_disabled.kosync and wanted.plugins_disabled.calibre
+        and wanted.plugins_disabled.terminal and wanted.lock_home_folder == true and wanted.start_with == "filemanager")
+    check("it remembers only what it changed", undo.plugins.kosync and not undo.plugins.opds and undo.start_with == "last")
+    local back = Shelf.unfocus(wanted, undo)
+    check("undoing it leaves the person's own choices", back.plugins_disabled.opds and back.plugins_disabled.terminal
+        and back.plugins_disabled.kosync == nil and back.start_with == "last" and back.lock_home_folder == nil)
+end
+
+-- nulls
+do
+    local Api = require("binderyapi")
+    local null = function() end
+    local cleaned = Api.withoutNulls{ device = { id = "x", name = null }, account = null, items = { { tags = null, title = "T" } } }
+    check("a null member is absent", cleaned.device.id == "x" and cleaned.device.name == nil and cleaned.account == nil)
+    check("nulls are removed at any depth", cleaned.items[1].title == "T" and cleaned.items[1].tags == nil)
+    check("a bare null is nil", Api.withoutNulls(null) == nil and Api.withoutNulls("a") == "a")
+end
+
+do
+    local Locator = require("locator")
+    check("the engine's indexed root step is understood", Locator.spineOf("/body[1]/DocFragment[5]/body[1]/p[19]/text()[1].834") == 4
+        and Locator.spineOf("/body[1]/DocFragment/body/p[2]") == 0 and Locator.spineOf("/body[2]/DocFragment[5]") == nil)
+end
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

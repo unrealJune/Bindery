@@ -151,12 +151,32 @@ function Bindery:pair(server, token, on_done)
         store_:delSetting("rejected")
         store_:flush()
 
-        -- The shelf is where this device opens.
+        -- The shelf is where this device opens — starting now.
         G_reader_settings:saveSetting("home_dir", folder)
+        local has_browser, FileManager = pcall(require, "apps/filemanager/filemanager")
+        if has_browser and FileManager.instance and FileManager.instance.file_chooser then
+            FileManager.instance.file_chooser:changeToPath(folder)
+        end
 
         note(T(_("Paired with %1"), session.server and session.server.name or api.server))
         if on_done then on_done() end
         self:sync(true)
+
+        if self:lean() then
+            -- A build with everything else taken out: there is nothing to ask.
+            self:setFocus(true)
+        elseif not self:focused() and not store_:isTrue("focus_asked") then
+            store_:saveSetting("focus_asked", true)
+            UIManager:show(ConfirmBox:new{
+                text = _("Make Bindery this device's whole library?\n\nThe device will open on your Bindery shelf and stay there, and KOReader's other ways of getting books (OPDS, Calibre, cloud storage, news, progress sync) are switched off. You can undo this in the Bindery menu."),
+                ok_text = _("Only Bindery"),
+                cancel_text = _("Keep everything"),
+                ok_callback = function()
+                    self:setFocus(true)
+                    self:askToRestart()
+                end,
+            })
+        end
     end)
 end
 
@@ -168,14 +188,16 @@ function Bindery:unpair(remove_books)
         end
         store_:delSetting("books")
     end
+    self:setFocus(false)
     local previous = store_:readSetting("previous_home")
     if previous then
         G_reader_settings:saveSetting("home_dir", previous)
     end
-    for _, key in ipairs{ "pairing", "revision", "previous_home", "rejected", "last_sync", "pending", "session_checked" } do
+    for _, key in ipairs{ "pairing", "revision", "previous_home", "rejected", "last_sync", "pending", "session_checked", "positions", "focus_asked" } do
         store_:delSetting(key)
     end
     store_:flush()
+    elsewhere, recent_elsewhere = nil, nil
     self:refreshBrowser()
 end
 
@@ -436,10 +458,132 @@ function Bindery:afterSync(api, ok)
         end
     end
 
-    if ok then self:uploadTelemetry() end
+    if ok then
+        self:refreshElsewhere(api)
+        self:uploadTelemetry()
+    end
 
     if window then self:closeWindow(ok) end
     store_:flush()
+end
+
+-- ------------------------------------------------------------ reading done elsewhere
+
+local elsewhere, recent_elsewhere -- path -> what the server knows; newest first
+
+function Bindery:elsewhere()
+    if not elsewhere then
+        elsewhere, recent_elsewhere = Shelf.readElsewhere(self:books(), settings():readSetting("positions"))
+    end
+    return elsewhere, recent_elsewhere
+end
+
+--- Asks where every book was last read, on any device, so the home screen can show a book
+-- started on the phone as one being read. One small request, riding along with a sync.
+function Bindery:refreshElsewhere(api)
+    local positions = api:positions()
+    if not positions then return end
+    local kept = {}
+    for _, position in ipairs(positions) do
+        kept[#kept + 1] = {
+            bookId = position.bookId, readAt = position.readAt, mine = position.mine,
+            percentage = position.percentage or (type(position.locator) == "table" and position.locator.totalProgression) or nil,
+        }
+    end
+    settings():saveSetting("positions", kept)
+    elsewhere, recent_elsewhere = nil, nil
+    local sources = self:zen()
+    if sources then pcall(sources.statusChanged) end
+end
+
+--[[--
+ZenOS, when it is installed, asks registered "book sources" what they know about a book.
+Bindery answers for the books on its shelf: how far they were read on another device, and
+which were read there lately, so Home's reading list is the person's and not the device's.
+Without ZenOS this does nothing.
+]]
+function Bindery:zen()
+    if self.zen_sources ~= nil then return self.zen_sources or nil end
+    local ok, sources = pcall(require, "common/book_sources")
+    if not ok or type(sources) ~= "table" or type(sources.register) ~= "function" then
+        return nil -- not there, or not loaded yet: asked again next time
+    end
+
+    local plugin = self
+    local function mine(path)
+        local folder = plugin:folder()
+        return type(path) == "string" and path:sub(1, #folder + 1) == folder .. "/"
+    end
+    local registered = pcall(sources.register, "bindery", {
+        books = function() return {} end, -- they are files; ZenOS's own scan lists them
+        owns = mine,
+        status = function(path)
+            if not mine(path) then return nil end
+            local known = plugin:elsewhere()[path]
+            if not known then return nil end
+            return {
+                status = known.finished and "complete" or "reading",
+                percent_finished = known.percent,
+                finished_at = known.finished and known.time or nil,
+            }
+        end,
+        history = function()
+            local _, recent = plugin:elsewhere()
+            return recent
+        end,
+    })
+    self.zen_sources = registered and sources or false
+    return registered and sources or nil
+end
+
+-- ------------------------------------------------------------ only Bindery
+
+--- True in a build made by tools/lean.sh, where Bindery is the only way to get books.
+function Bindery:lean()
+    return self.path ~= nil and lfs.attributes(self.path .. "/lean", "mode") == "file"
+end
+
+function Bindery:focused()
+    return settings():has("focus_undo")
+end
+
+--- Makes Bindery the whole library (or stops): the shelf folder is where the device
+-- opens and stays, and the other ways of getting books are switched off.
+function Bindery:setFocus(on)
+    local store_ = settings()
+    local current = {
+        plugins_disabled = G_reader_settings:readSetting("plugins_disabled"),
+        lock_home_folder = G_reader_settings:readSetting("lock_home_folder"),
+        start_with = G_reader_settings:readSetting("start_with"),
+    }
+    local wanted
+    if on then
+        if self:focused() then return end
+        local undo
+        wanted, undo = Shelf.focus(current)
+        store_:saveSetting("focus_undo", undo)
+    else
+        local undo = store_:readSetting("focus_undo")
+        if not undo then return end
+        wanted = Shelf.unfocus(current, undo)
+        store_:delSetting("focus_undo")
+    end
+    store_:flush()
+
+    for _, key in ipairs{ "lock_home_folder", "start_with" } do
+        if wanted[key] == nil then G_reader_settings:delSetting(key) else G_reader_settings:saveSetting(key, wanted[key]) end
+    end
+    G_reader_settings:saveSetting("plugins_disabled", wanted.plugins_disabled)
+    G_reader_settings:flush()
+    record("focus", { on = on and true or false })
+end
+
+function Bindery:askToRestart()
+    if type(UIManager.askForRestart) == "function" then
+        UIManager:askForRestart(_("KOReader needs to restart to finish this."))
+    else
+        say(_("Restart KOReader to finish this."), 4)
+    end
 end
 
 --- Sends what has been recorded since the last upload to the collector the server
@@ -712,6 +856,7 @@ function Bindery:init()
     -- The file browser: pair on first run, then keep the shelf fresh.
     UIManager:scheduleIn(2, function()
         if self:pairing() then
+            self:zen()
             self:autoSync("browser")
             return
         end
@@ -861,6 +1006,16 @@ function Bindery:addToMainMenu(menu_items)
                 enabled_func = function() return self.ui.document ~= nil and self:openBook() ~= nil end,
                 callback = function() self:handOff() end,
                 separator = true,
+            },
+            {
+                text = _("Only Bindery on this device"),
+                help_text = _("The device opens on your Bindery shelf and stays there, and KOReader's other ways of getting books (OPDS, Calibre, cloud storage, news, progress sync) are switched off. Turning this off puts them back as they were."),
+                enabled_func = function() return self:pairing() ~= nil and not self:lean() end,
+                checked_func = function() return self:focused() end,
+                callback = function()
+                    self:setFocus(not self:focused())
+                    self:askToRestart()
+                end,
             },
             {
                 text = _("Turn Wi-Fi on to sync"),

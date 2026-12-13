@@ -58,6 +58,23 @@ local function problem(code, body)
     return { kind = "server", message = detail or ("The server answered " .. tostring(code) .. ".") }
 end
 
+--- JSON's null arrives as a marker value, not as nil. Left in, it reads as "present"
+-- everywhere and cannot be saved to a settings file. This takes every one out.
+function Api.withoutNulls(value)
+    if type(value) == "table" then
+        for key, member in pairs(value) do
+            if type(member) == "function" or type(member) == "userdata" or member == JSON.null then
+                value[key] = nil
+            elseif type(member) == "table" then
+                Api.withoutNulls(member)
+            end
+        end
+        return value
+    end
+    if type(value) == "function" or type(value) == "userdata" then return nil end
+    return value
+end
+
 --- One request. `options`: body (table, sent as JSON), headers, sink, timeouts.
 -- Returns code, decoded body (or nil), response headers — or nil, problem.
 function Api:request(method, path, options)
@@ -101,6 +118,7 @@ function Api:request(method, path, options)
     local body
     if not options.sink and #chunks > 0 then
         local decoded_ok, decoded = pcall(JSON.decode, table.concat(chunks))
+        if decoded_ok then decoded = Api.withoutNulls(decoded) end
         if decoded_ok then body = decoded end
     end
     return code, body, response_headers or {}
@@ -183,6 +201,14 @@ function Api:position(book_id)
     if code == 404 then return false end
     if code ~= 200 or type(body) ~= "table" then return nil, problem(code, body) end
     return body
+end
+
+--- The newest position of every book on the shelf that has one (§4.3).
+function Api:positions()
+    local code, body = self:request("GET", "/client/v1/progress")
+    if not code then return nil, body end
+    if code ~= 200 or type(body) ~= "table" or type(body.items) ~= "table" then return nil, problem(code, body) end
+    return body.items
 end
 
 --- Posts a ready-made JSON body to another host, with no credential: this is for the
