@@ -28,6 +28,18 @@ struct BinderyApp: App {
         }
 
         #if os(macOS)
+        // On a Mac a book is a window: several can be open, each remembers its size, and
+        // the shelf stays where it was.
+        WindowGroup("Reader", id: "reader", for: String.self) { $bookID in
+            if let bookID {
+                ReaderScreen(bookID: bookID)
+                    .environment(model)
+                    .frame(minWidth: 420, minHeight: 480)
+            }
+        }
+        .defaultSize(width: 780, height: 940)
+        .restorationBehavior(.disabled)
+
         Settings {
             SettingsView()
                 .environment(model)
