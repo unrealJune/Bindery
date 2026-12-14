@@ -84,6 +84,21 @@ yes_no() {
   [[ "$answer" == y || "$answer" == Y || "$answer" == yes ]]
 }
 
+# macOS ships a keytool stub that only says no Java is installed, so look for one that runs.
+find_keytool() {
+  local candidate
+  for candidate in keytool "${JAVA_HOME:-/nonexistent}/bin/keytool" \
+    "$HOME"/.local/share/mise/installs/java/*/bin/keytool \
+    "/Applications/Android Studio.app/Contents/jbr/Contents/Home/bin/keytool" \
+    /opt/homebrew/opt/openjdk*/bin/keytool; do
+    if "$candidate" -help > /dev/null 2>&1; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 echo "== Environment =="
 gh api --method PUT "repos/$repo/environments/$ENVIRONMENT" > /dev/null
 echo "$ENVIRONMENT exists."
@@ -111,7 +126,11 @@ echo
 echo "== Android signing =="
 keystore=""
 if yes_no "Generate a new keystore for Bindery? (No if you already have one)"; then
-  command -v keytool > /dev/null || { echo "keytool (a JDK) is needed to generate one." >&2; exit 1; }
+  keytool_bin="$(find_keytool)" || {
+    echo "  No working JDK found, so no keystore can be generated here. Install one (or run this" >&2
+    echo "  script as: mise x java -- $0) and run it again; everything already set is kept." >&2
+    exit 1
+  }
   printf '  where to keep it [%s]: ' "$HOME/bindery-internal.keystore"
   IFS= read -r keystore || true
   keystore="${keystore:-$HOME/bindery-internal.keystore}"
@@ -125,7 +144,7 @@ if yes_no "Generate a new keystore for Bindery? (No if you already have one)"; t
   echo
   [[ ${#store_pass} -ge 6 ]] || { echo "  too short." >&2; exit 1; }
   # The password goes in through the environment, not the command line.
-  BINDERY_STORE_PASS="$store_pass" keytool -genkeypair -keystore "$keystore" -storetype PKCS12 \
+  BINDERY_STORE_PASS="$store_pass" "$keytool_bin" -genkeypair -keystore "$keystore" -storetype PKCS12 \
     -alias bindery -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Bindery" \
     -storepass:env BINDERY_STORE_PASS -keypass:env BINDERY_STORE_PASS > /dev/null
   echo "  wrote $keystore — keep it and its password: updates only install over builds signed with it."
