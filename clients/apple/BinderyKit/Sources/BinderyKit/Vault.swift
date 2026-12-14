@@ -13,7 +13,7 @@ public struct KeychainVault: TokenVault {
     private let service: String
     private let account = "device-token"
 
-    public init(service: String = "app.bindery.reader") {
+    public init(service: String = "com.unrealjune.bindery") {
         self.service = service
     }
 

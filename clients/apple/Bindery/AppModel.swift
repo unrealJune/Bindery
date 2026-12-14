@@ -9,7 +9,7 @@ import BackgroundTasks
 /// The one object the screens share: the shelf, the sync engine, and where the app is.
 @Observable
 final class AppModel {
-    static let refreshTask = "app.bindery.reader.refresh"
+    static let refreshTask = "com.unrealjune.bindery.refresh"
 
     let shelf: Shelf
     let sync: SyncEngine

@@ -19,7 +19,7 @@ CLIENTS = File.expand_path("..", __dir__)
 APPLE_PROJECT = File.join(CLIENTS, "apple", "Bindery.xcodeproj")
 ANDROID_DIR = File.join(CLIENTS, "android")
 # The app and the widget extension that draws its Live Activity: each needs its own profile.
-IOS_TARGETS = { "Bindery" => "app.bindery.reader", "BinderyWidgets" => "app.bindery.reader.widgets" }.freeze
+IOS_TARGETS = { "Bindery" => "com.unrealjune.bindery", "BinderyWidgets" => "com.unrealjune.bindery.widgets" }.freeze
 
 def require_env(*names)
   missing = names.reject { |name| ENV[name].to_s != "" }

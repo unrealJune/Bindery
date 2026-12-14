@@ -45,8 +45,8 @@ only installs over a build signed with the same key.
 ### iOS
 
 The .ipa is ad hoc, so it installs only on devices registered with the Apple team. Signing is
-fastlane match: the distribution certificate and two ad hoc profiles (`app.bindery.reader` and
-`app.bindery.reader.widgets`) live encrypted in a private signing repository, read in CI with a
+fastlane match: the distribution certificate and two ad hoc profiles (`com.unrealjune.bindery` and
+`com.unrealjune.bindery.widgets`) live encrypted in a private signing repository, read in CI with a
 one-hour token from a GitHub App that can only read that repository.
 
 | Where | Name | What it is |

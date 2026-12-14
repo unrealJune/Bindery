@@ -12,7 +12,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "app.bindery"
+        applicationId = "com.unrealjune.bindery"
         minSdk = 26
         targetSdk = 37
         // An internal build is numbered by the run that made it (clients/fastlane/Fastfile).

@@ -185,7 +185,7 @@ final class ReaderWeb: NSObject {
                 run("window.Bindery && Bindery.apply(\(current))")
             }
             events.ready()
-        case "error": Logger(subsystem: "app.bindery.reader", category: "reader").error("reader.js: \((body["m"] as? String) ?? "", privacy: .public)")
+        case "error": Logger(subsystem: "com.unrealjune.bindery", category: "reader").error("reader.js: \((body["m"] as? String) ?? "", privacy: .public)")
         case "tap": events.tap()
         case "edge": events.edge((body["d"] as? Int) ?? 0)
         case "link": (body["u"] as? String).flatMap(URL.init(string:)).map(link)
