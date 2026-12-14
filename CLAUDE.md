@@ -50,6 +50,8 @@ docs/PLUGIN-PROTOCOL.md     Normative contract. Change this before changing code
 docs/CLIENT-API.md          Normative contract for native reading apps (`/client/v1`).
 clients/android/            The Android reader: Kotlin, Compose, Material 3 Expressive
 clients/apple/              The iPhone, iPad and Mac reader: one SwiftUI target + `BinderyKit`
+clients/fastlane/           Signing lanes for internal mobile builds (`docs/MOBILE-BUILDS.md`)
+scripts/ci/                 Wrappers that keep signing output off the public Actions log
 ```
 
 ### Which language goes where

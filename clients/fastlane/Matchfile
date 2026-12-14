@@ -1,0 +1,9 @@
+# fastlane match keeps the iOS distribution certificate and provisioning profiles encrypted
+# (MATCH_PASSWORD) in a private repository, one branch per Apple team. MATCH_GIT_URL names it,
+# so nothing here says where it is. On a laptop git's own credentials apply; CI uses a one-hour
+# GitHub App token that can only read that repository (scripts/ci/fastlane-ci.sh). Only
+# `fastlane ios certs`, run by hand, ever writes to it.
+git_url(ENV.fetch("MATCH_GIT_URL", ""))
+storage_mode("git")
+git_branch("team-#{ENV.fetch('APPLE_TEAM_ID', 'unset')}")
+platform("ios")

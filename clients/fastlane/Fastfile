@@ -1,0 +1,121 @@
+# Builds and signs the native readers for internal distribution.
+#
+#   ios build      output:<path.ipa> [build_number:<n>]      ad hoc .ipa for registered devices
+#   ios certs                                                 match, by hand: writes the signing repo
+#   android build  output:<path.apk> [version_code:<n>]      signed release .apk
+#
+# In CI every lane runs through scripts/ci/fastlane-ci.sh, which decodes the credentials into a
+# private directory, withholds fastlane's output (it prints parameter tables) and deletes
+# everything afterwards. Credentials reach the lanes only as file paths in the environment:
+#   ANDROID_KEYSTORE_PATH   with ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+#   MATCH_PASSWORD          decrypts the signing repo (match reads it itself)
+
+require "fileutils"
+
+opt_out_usage
+skip_docs
+
+CLIENTS = File.expand_path("..", __dir__)
+APPLE_PROJECT = File.join(CLIENTS, "apple", "Bindery.xcodeproj")
+ANDROID_DIR = File.join(CLIENTS, "android")
+# The app and the widget extension that draws its Live Activity: each needs its own profile.
+IOS_TARGETS = { "Bindery" => "app.bindery.reader", "BinderyWidgets" => "app.bindery.reader.widgets" }.freeze
+
+def require_env(*names)
+  missing = names.reject { |name| ENV[name].to_s != "" }
+  UI.user_error!("Missing environment: #{missing.join(', ')}") unless missing.empty?
+end
+
+def positive_integer(name, value)
+  UI.user_error!("#{name} must be a positive integer") unless value.match?(/\A[1-9]\d*\z/)
+  value
+end
+
+platform :ios do
+  desc "Build an ad hoc .ipa for the devices registered with the team"
+  lane :build do |options|
+    output = File.expand_path(options.fetch(:output))
+    require_env("APPLE_TEAM_ID", "MATCH_PASSWORD", "MATCH_GIT_URL")
+    build_number = options[:build_number].to_s
+
+    # A throwaway keychain on CI, deleted with the runner; locally match uses the login keychain.
+    setup_ci if ENV["CI"]
+    match(type: "adhoc", readonly: true, app_identifier: IOS_TARGETS.values, team_id: ENV["APPLE_TEAM_ID"])
+
+    profiles = IOS_TARGETS.to_h do |target, bundle_id|
+      profile = ENV.fetch("sigh_#{bundle_id}_adhoc_profile-name")
+      update_code_signing_settings(
+        path: APPLE_PROJECT,
+        use_automatic_signing: false,
+        team_id: ENV["APPLE_TEAM_ID"],
+        targets: [target],
+        code_sign_identity: "Apple Distribution",
+        profile_name: profile,
+        bundle_identifier: bundle_id,
+        sdk: "iphoneos*"
+      )
+      [bundle_id, profile]
+    end
+
+    xcargs = build_number.empty? ? nil : "CURRENT_PROJECT_VERSION=#{positive_integer('build_number', build_number)}"
+    gym(
+      project: APPLE_PROJECT,
+      scheme: "Bindery",
+      configuration: "Release",
+      destination: "generic/platform=iOS",
+      export_method: "ad-hoc",
+      export_options: { provisioningProfiles: profiles },
+      output_directory: File.dirname(output),
+      output_name: File.basename(output),
+      derived_data_path: File.join(ENV.fetch("RUNNER_TEMP", "/tmp"), "DerivedData"),
+      buildlog_path: ENV["GYM_BUILDLOG_PATH"],
+      xcargs: xcargs,
+      clean: false,
+      silent: true
+    )
+    UI.user_error!("gym did not write #{output}") unless File.exist?(output)
+  end
+
+  desc "By hand only: create or refresh the ad hoc profiles in the signing repo"
+  lane :certs do
+    require_env("APPLE_TEAM_ID", "MATCH_GIT_URL")
+    match(
+      type: "adhoc",
+      readonly: false,
+      app_identifier: IOS_TARGETS.values,
+      team_id: ENV["APPLE_TEAM_ID"],
+      api_key_path: ENV["ASC_API_KEY_JSON"],
+      # Every registered device goes into the ad hoc profile; regenerate after adding one.
+      force_for_new_devices: true
+    )
+  end
+end
+
+platform :android do
+  desc "Build a signed release .apk"
+  lane :build do |options|
+    output = File.expand_path(options.fetch(:output))
+    require_env("ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD")
+    properties = {
+      "android.injected.signing.store.file" => ENV["ANDROID_KEYSTORE_PATH"],
+      "android.injected.signing.store.password" => ENV["ANDROID_KEYSTORE_PASSWORD"],
+      "android.injected.signing.key.alias" => ENV["ANDROID_KEY_ALIAS"],
+      "android.injected.signing.key.password" => ENV["ANDROID_KEY_PASSWORD"]
+    }
+    version_code = options[:version_code].to_s
+    properties["bindery.versionCode"] = positive_integer("version_code", version_code) unless version_code.empty?
+
+    gradle(
+      project_dir: ANDROID_DIR,
+      task: ":app:assemble",
+      build_type: "Release",
+      properties: properties,
+      # The command line carries the keystore passwords.
+      print_command: false
+    )
+    built = lane_context[SharedValues::GRADLE_APK_OUTPUT_PATH]
+    UI.user_error!("gradle did not produce an apk") unless built && File.exist?(built)
+    FileUtils.mkdir_p(File.dirname(output))
+    FileUtils.cp(built, output)
+  end
+end

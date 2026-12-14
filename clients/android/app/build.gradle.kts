@@ -15,7 +15,8 @@ android {
         applicationId = "app.bindery"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
+        // An internal build is numbered by the run that made it (clients/fastlane/Fastfile).
+        versionCode = (findProperty("bindery.versionCode") as String?)?.toInt() ?: 1
         versionName = "0.1.0"
     }
 

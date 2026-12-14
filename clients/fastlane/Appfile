@@ -1,0 +1,4 @@
+# The Apple team is set per machine or per CI environment, never committed.
+app_identifier("app.bindery.reader")
+package_name("app.bindery")
+team_id(ENV["APPLE_TEAM_ID"]) if ENV["APPLE_TEAM_ID"]
