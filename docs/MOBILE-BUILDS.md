@@ -16,6 +16,9 @@ variable is set.
 
 ## Setting it up
 
+`scripts/ci/setup-internal-builds.sh` asks for each value below and sets it with `gh`; the
+tables say what it is asking for.
+
 Create an environment named `internal-builds` (*Settings → Environments*) and put every secret
 below in it, not at repository level. Restricting the environment to `main` stops a manual run
 from another branch reaching the secrets; leave it open if you want those.
