@@ -162,6 +162,22 @@
     return !!selection && !selection.isCollapsed;
   }
 
+  // A drag moves the page with the finger, by `dx` from where it rests. A touch drives this
+  // here; a Mac trackpad drives it from the app (Bindery.drag), which can see when the
+  // fingers lift and the wheel events here cannot.
+  function dragTo(dx) {
+    // Past either end of the chapter the page resists: there is something there (the next
+    // chapter), but it is not this document's to show.
+    var atEdge = (page === 0 && dx > 0) || (page === pages - 1 && dx < 0);
+    shift(-page * width + (atEdge ? dx * 0.35 : dx), false);
+  }
+
+  function dragEnd(dx, fast) {
+    lastDrag = Date.now();
+    if (Math.abs(dx) > width * 0.18 || (fast && Math.abs(dx) > 24)) go(page + (dx < 0 ? 1 : -1), true);
+    else place(true);
+  }
+
   var touch = null;
 
   document.addEventListener('touchstart', function (event) {
@@ -180,10 +196,7 @@
     }
 
     event.preventDefault();
-    // Past either end of the chapter the page resists: there is something there (the next
-    // chapter), but it is not this document's to show.
-    var atEdge = (page === 0 && dx > 0) || (page === pages - 1 && dx < 0);
-    shift(-page * width + (atEdge ? dx * 0.35 : dx), false);
+    dragTo(dx);
   }, { passive: false });
 
   document.addEventListener('touchend', function (event) {
@@ -191,10 +204,7 @@
     var dx = event.changedTouches[0].clientX - touch.x;
     var fast = Math.abs(dx) / Math.max(1, Date.now() - touch.at) > 0.4;
     touch = null;
-    lastDrag = Date.now();
-
-    if (Math.abs(dx) > width * 0.18 || (fast && Math.abs(dx) > 24)) go(page + (dx < 0 ? 1 : -1), true);
-    else place(true);
+    dragEnd(dx, fast);
   }, { passive: true });
 
   document.addEventListener('touchcancel', function () {
@@ -310,6 +320,8 @@
       // Twice: the first frame applies the styles, the second sees their layout.
       requestAnimationFrame(function () { requestAnimationFrame(relayout); });
     },
+    drag: function (dx) { if (settings.paged) dragTo(dx); },
+    release: function (dx, fast) { if (settings.paged) dragEnd(dx, fast); },
     next: function () { go(page + 1, true); },
     previous: function () { go(page - 1, true); },
     goTo: function (value) {

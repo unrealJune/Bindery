@@ -3,7 +3,6 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var model = model
@@ -12,7 +11,17 @@ struct RootView: View {
             if model.shelf.pairing == nil {
                 PairView(request: model.pairRequest, canCancel: false)
             } else {
+                #if os(macOS)
+                // On a Mac the book takes the shelf's place in the window, and the shelf is
+                // where it was left when the book is closed.
+                if let session = model.reading {
+                    NavigationStack { ReaderScreen(bookID: session.id) }.id(session.id)
+                } else {
+                    MainTabs()
+                }
+                #else
                 MainTabs()
+                #endif
             }
         }
         .animation(.smooth, value: model.shelf.pairing == nil)
@@ -27,13 +36,18 @@ struct RootView: View {
             ReaderScreen(bookID: session.id)
         }
         #endif
+        #if os(macOS)
+        // Being sent to a book's page closes the book that had the window.
+        .onChange(of: model.revealBook) { _, id in
+            guard id != nil, model.reading != nil else { return }
+            model.tab = .library
+            model.reading = nil
+        }
+        #endif
         .alert("Bindery", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") { model.notice = nil }
         } message: {
             Text(model.notice ?? "")
-        }
-        .onAppear {
-            model.openReaderWindow = { openWindow(id: "reader", value: $0) }
         }
     }
 }
@@ -51,20 +65,19 @@ struct BookRoute: Hashable { let id: String }
 struct MainTabs: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var tab = AppTab.home
-
     var body: some View {
+        @Bindable var model = model
         let tags = Array(model.tags.prefix(14))
 
-        TabView(selection: $tab) {
+        TabView(selection: $model.tab) {
             Tab("Reading Now", systemImage: "book", value: AppTab.home) {
-                BookStack { HomeView() }
+                BookStack(tab: .home) { HomeView() }
             }
             Tab("Library", systemImage: "books.vertical", value: AppTab.library) {
-                BookStack { LibraryView(tag: nil) }
+                BookStack(tab: .library) { LibraryView(tag: nil) }
             }
             Tab(value: AppTab.search, role: .search) {
-                BookStack { SearchView() }
+                BookStack(tab: .search) { SearchView() }
             }
             // Tags get places of their own where there is a sidebar to put them in; on an
             // iPhone they are a filter in the library instead.
@@ -72,7 +85,7 @@ struct MainTabs: View {
                 TabSection("Tags") {
                     ForEach(tags, id: \.name) { tag in
                         Tab(tag.name, systemImage: "tag", value: AppTab.tag(tag.name)) {
-                            BookStack { LibraryView(tag: tag.name) }
+                            BookStack(tab: .tag(tag.name)) { LibraryView(tag: tag.name) }
                         }
                     }
                 }
@@ -86,7 +99,7 @@ struct MainTabs: View {
         }
         #endif
         .onChange(of: model.revealBook) { _, id in
-            if id != nil { tab = .library }
+            if id != nil { model.tab = .library }
         }
     }
 }
@@ -95,11 +108,16 @@ struct MainTabs: View {
 struct BookStack<Root: View>: View {
     @Environment(AppModel.self) private var model
     @Namespace private var covers
-    @State private var path: [BookRoute] = []
+    let tab: AppTab
     @ViewBuilder var root: Root
 
+    /// Kept in the model, so the place survives the reader taking the window on a Mac.
+    private var path: Binding<[BookRoute]> {
+        Binding(get: { model.paths[tab] ?? [] }, set: { model.paths[tab] = $0 })
+    }
+
     var body: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: path) {
             root
                 .navigationDestination(for: BookRoute.self) { route in
                     BookDetailView(bookID: route.id)
@@ -111,7 +129,7 @@ struct BookStack<Root: View>: View {
         .environment(\.coverNamespace, covers)
         .onChange(of: model.revealBook, initial: true) { _, id in
             guard let id, model.shelf.book(id) != nil else { return }
-            path = [BookRoute(id: id)]
+            path.wrappedValue = [BookRoute(id: id)]
             model.revealBook = nil
         }
     }

@@ -64,7 +64,11 @@ final class ReaderWeb: NSObject {
         configuration.dataDetectorTypes = []
         #endif
 
+        #if os(macOS)
+        webView = TrackpadWebView(frame: .zero, configuration: configuration)
+        #else
         webView = WKWebView(frame: .zero, configuration: configuration)
+        #endif
         super.init()
 
         bridge.owner = self
@@ -144,6 +148,7 @@ final class ReaderWeb: NSObject {
         #else
         webView.underPageBackgroundColor = NSColor(background)
         webView.pageZoom = zoom
+        (webView as? TrackpadWebView)?.paged = paged
         #endif
         run("window.Bindery && Bindery.apply(\(Self.json(settings)))")
     }
@@ -288,5 +293,91 @@ struct ReaderWebView: NSViewRepresentable {
     let web: ReaderWeb
     func makeNSView(context: Context) -> WKWebView { web.webView }
     func updateNSView(_ view: WKWebView, context: Context) {}
+}
+#endif
+
+#if os(macOS)
+/// A two-finger swipe on the trackpad moves the page with the fingers, and lifting them
+/// finishes the turn or lets the page fall back, as a finger does on a phone.
+///
+/// The page's own wheel events cannot do this: they do not say when the fingers lift, and
+/// the momentum that follows looks the same as the swipe. AppKit's events do, so the swipe
+/// is followed here and the page is told where to be.
+private final class TrackpadWebView: WKWebView {
+    var paged = false
+
+    private enum Gesture { case none, undecided, turning, passing, spent }
+    private var gesture = Gesture.none
+    private var dx = 0.0
+    private var dy = 0.0
+    private var recent: [(at: TimeInterval, dx: Double)] = []
+    private var sending = false
+    private var waiting: Double?
+
+    override func scrollWheel(with event: NSEvent) {
+        // A mouse wheel has no phases; the page turns one page per notch by itself.
+        guard paged, !(event.phase.isEmpty && event.momentumPhase.isEmpty) else {
+            gesture = .none
+            return super.scrollWheel(with: event)
+        }
+
+        if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+            if gesture == .turning { finish(cancelled: true) }
+            gesture = .undecided
+            dx = 0
+            dy = 0
+            recent = []
+        }
+
+        switch gesture {
+        case .none, .passing:
+            super.scrollWheel(with: event)
+        case .spent:
+            break // the momentum after a turn: the turn already happened
+        case .undecided, .turning:
+            guard event.momentumPhase.isEmpty else { return }
+            dx += event.scrollingDeltaX
+            dy += event.scrollingDeltaY
+            recent.append((event.timestamp, event.scrollingDeltaX))
+            recent.removeAll { event.timestamp - $0.at > 0.08 }
+
+            if gesture == .undecided, abs(dx) + abs(dy) > 4 {
+                // An up-and-down swipe stays what it was: one page per swipe.
+                gesture = abs(dx) >= abs(dy) ? .turning : .passing
+                if gesture == .passing { return super.scrollWheel(with: event) }
+            }
+            if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+                if gesture == .turning { finish(cancelled: event.phase.contains(.cancelled)) }
+                gesture = gesture == .turning ? .spent : .none
+            } else if gesture == .turning {
+                drag(to: dx)
+            }
+        }
+    }
+
+    /// The page works in its own pixels, which page zoom makes larger than points.
+    private var scale: Double { max(0.1, pageZoom) }
+
+    private func drag(to x: Double) {
+        guard !sending else { waiting = x; return }
+        sending = true
+        evaluateJavaScript("window.Bindery && Bindery.drag(\(x / scale))") { [weak self] _, _ in
+            guard let self else { return }
+            sending = false
+            if let next = waiting {
+                waiting = nil
+                drag(to: next)
+            }
+        }
+    }
+
+    private func finish(cancelled: Bool) {
+        waiting = nil
+        // A flick: the fingers were still moving when they lifted.
+        let span = (recent.last?.at ?? 0) - (recent.first?.at ?? 0)
+        let speed = span > 0 ? abs(recent.reduce(0) { $0 + $1.dx }) / (span * 1000) : 0
+        let x = cancelled ? 0 : dx / scale
+        evaluateJavaScript("window.Bindery && Bindery.release(\(x), \(!cancelled && speed > 0.4))", completionHandler: nil)
+    }
 }
 #endif

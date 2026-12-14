@@ -23,7 +23,9 @@ final class AppModel {
     var revealBook: String?
     var notice: String?
 
-    @ObservationIgnored var openReaderWindow: ((String) -> Void)?
+    /// Where the shelf is: the place showing, and what is open in each.
+    var tab = AppTab.home
+    var paths: [AppTab: [BookRoute]] = [:]
     @ObservationIgnored private let network = NWPathMonitor()
     @ObservationIgnored private var metered = false
     @ObservationIgnored private var active = true
@@ -145,11 +147,7 @@ final class AppModel {
             download(id)
             return
         }
-        #if os(macOS)
-        openReaderWindow?(id)
-        #else
         reading = ReadingSession(id: id)
-        #endif
     }
 
     // ------------------------------------------------------------------ links

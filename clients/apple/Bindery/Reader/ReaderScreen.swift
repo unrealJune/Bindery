@@ -1,7 +1,7 @@
 import BinderyKit
 import SwiftUI
 
-/// The reader for one book: full screen on iPhone and iPad, a window on a Mac.
+/// The reader for one book: full screen on iPhone and iPad, in the shelf's window on a Mac.
 struct ReaderScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -21,7 +21,7 @@ struct ReaderScreen: View {
                     } description: {
                         Text(message)
                     } actions: {
-                        Button("Back to the Shelf") { dismiss() }.buttonStyle(.glassProminent).tint(Color("Ocean"))
+                        Button("Back to the Shelf") { model.reading = nil; dismiss() }.buttonStyle(.glassProminent).tint(Color("Ocean"))
                     }
                 case .ready:
                     ReaderContent(reader: reader)
@@ -179,15 +179,17 @@ private struct ReaderContent: View {
     #else
     @ToolbarContentBuilder
     private var macToolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button("Previous Chapter", systemImage: "chevron.left") { reader.chapter(-1) }
-                .disabled(!reader.canGoBack)
-                .keyboardShortcut("[", modifiers: .command)
-            Button("Next Chapter", systemImage: "chevron.right") { reader.chapter(1) }
-                .disabled(!reader.canGoForward)
-                .keyboardShortcut("]", modifiers: .command)
+        ToolbarItem(placement: .navigation) {
+            Button("Back to the Shelf", systemImage: "chevron.backward") { model.reading = nil }
+                .keyboardShortcut(.cancelAction)
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            Button("Previous Chapter", systemImage: "backward.end") { reader.chapter(-1) }
+                .disabled(!reader.canGoBack)
+                .keyboardShortcut("[", modifiers: .command)
+            Button("Next Chapter", systemImage: "forward.end") { reader.chapter(1) }
+                .disabled(!reader.canGoForward)
+                .keyboardShortcut("]", modifiers: .command)
             Button("Contents", systemImage: "list.bullet") { showingContents.toggle() }
                 .keyboardShortcut("t", modifiers: .command)
                 .popover(isPresented: $showingContents, arrowEdge: .bottom) {
