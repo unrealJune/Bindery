@@ -5,6 +5,10 @@ copy of `clients/` changes, or on demand from any branch (*Actions → Mobile in
 Run workflow*). Each build is uploaded to the internal app-distribution server over an
 ephemeral Tailscale node, and the install links are posted to a private Discord channel.
 
+That server is the builds storefront: sign-in-gated, it lists builds and installs them through
+short-lived links. After the uploads the notify job tells it which commit of `main` each one is
+(`scripts/ci/register-storefront-build.sh`), so they appear under Bindery there.
+
 The repository is public, so its logs are too. Signing runs through `scripts/ci/fastlane-ci.sh`,
 which keeps fastlane's output in a private file and prints only a redacted excerpt on failure;
 the upload and the Discord post run with their output discarded; the archive never leaves the
