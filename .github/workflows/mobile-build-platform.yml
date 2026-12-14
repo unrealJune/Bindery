@@ -1,0 +1,175 @@
+name: Mobile internal build (one platform)
+
+# Called by mobile-internal.yml once per platform: build a signed internal release with fastlane
+# (an ad hoc .ipa or a release .apk), then upload it to the app-distribution server over
+# Tailscale. Hands only the non-secret install path (/get/<id>) and the build time forward; the
+# caller rebuilds the full URL, because a job output holding the secret base URL is scrubbed.
+#
+# This repository is public, so its logs are too. Everything that touches a credential runs
+# through scripts/ci/fastlane-ci.sh or with its output suppressed, the archive never leaves
+# RUNNER_TEMP, and it is never uploaded as a workflow artifact.
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        description: ios or android.
+        required: true
+        type: string
+    outputs:
+      install_path:
+        description: The build's install page path on the distribution server.
+        value: ${{ jobs.build.outputs.install_path }}
+      build_seconds:
+        description: How long the fastlane build took.
+        value: ${{ jobs.build.outputs.build_seconds }}
+
+permissions:
+  contents: read
+
+env:
+  CI: '1'
+
+jobs:
+  build:
+    name: Build and upload
+    runs-on: ${{ inputs.platform == 'ios' && 'macos-latest' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    environment: internal-builds
+    outputs:
+      install_path: ${{ steps.upload.outputs.install_path }}
+      build_seconds: ${{ steps.build.outputs.build_seconds }}
+    env:
+      PLATFORM: ${{ inputs.platform }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      # Registered only so GitHub redacts the tailnet name the Tailscale action prints while it
+      # configures MagicDNS.
+      TS_TAILNET: ${{ secrets.TS_TAILNET }}
+    steps:
+      - name: Configure isolated build paths
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            ios) extension=ipa ;;
+            android) extension=apk ;;
+            *)
+              echo "Unsupported platform: $PLATFORM" >&2
+              exit 1
+              ;;
+          esac
+          {
+            echo "BUILD_ARTIFACT=$RUNNER_TEMP/bindery-$RUN_NUMBER.$extension"
+            # Never printed or uploaded, deleted at the end.
+            echo "GYM_BUILDLOG_PATH=$RUNNER_TEMP/xcode-buildlog"
+          } >> "$GITHUB_ENV"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the newest Xcode
+        if: inputs.platform == 'ios'
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Install JDK 17
+        if: inputs.platform == 'android'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Restores Gradle's dependency and build caches. It writes them only from main, so the
+      # entries every other ref can read are the ones main's builds leave behind.
+      - name: Set up Gradle
+        if: inputs.platform == 'android'
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Install the SDK platform
+        if: inputs.platform == 'android'
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" > /dev/null
+
+      # fastlane, pinned by clients/Gemfile.lock. setup-ruby's gem cache is keyed on the lockfile.
+      - name: Install Ruby and fastlane
+        uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
+        with:
+          working-directory: clients
+          bundler-cache: true
+
+      - name: Prove the log isolation still holds
+        run: bash scripts/ci/test-log-isolation.sh
+
+      # A one-hour token that can only read the signing repository, from the GitHub App that
+      # guards it. Revoked again when the job ends.
+      - name: Mint a signing repository token
+        id: signing-token
+        if: inputs.platform == 'ios'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SIGNING_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SIGNING_APP_PRIVATE_KEY }}
+          owner: ${{ vars.SIGNING_REPOSITORY_OWNER }}
+          repositories: ${{ vars.SIGNING_REPOSITORY_NAME }}
+          permission-contents: read
+
+      - name: Build the signed internal release
+        id: build
+        env:
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          MATCH_GIT_TOKEN: ${{ steps.signing-token.outputs.token }}
+          MATCH_GIT_URL: https://github.com/${{ vars.SIGNING_REPOSITORY_OWNER }}/${{ vars.SIGNING_REPOSITORY_NAME }}.git
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [[ "$PLATFORM" == ios ]]; then
+            env -u ANDROID_KEYSTORE_BASE64 -u ANDROID_KEYSTORE_PASSWORD -u ANDROID_KEY_PASSWORD \
+              bash scripts/ci/fastlane-ci.sh internal-builds ios build \
+              "output:$BUILD_ARTIFACT" "build_number:$RUN_NUMBER"
+          else
+            # Only the keystore's secrets: the iOS ones stay out of the Android job.
+            env -u MATCH_PASSWORD -u MATCH_GIT_TOKEN -u MATCH_GIT_URL \
+              bash scripts/ci/fastlane-ci.sh internal-builds android build \
+              "output:$BUILD_ARTIFACT" "version_code:$RUN_NUMBER"
+          fi
+
+      # The ephemeral node is torn down at job end. Nothing prints the tailnet topology.
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4.1.3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: ${{ vars.TS_TAGS || 'tag:ci' }}
+          hostname: ci-ephemeral
+
+      - name: Upload the build to the internal distribution server
+        id: upload
+        env:
+          DISTRIBUTOR_BASE_URL: ${{ secrets.DISTRIBUTOR_BASE_URL }}
+          DISTRIBUTOR_TOKEN: ${{ secrets.DISTRIBUTOR_TOKEN }}
+        run: |
+          set -euo pipefail
+          # All output suppressed: the install URL and internal host must not reach the public log.
+          if ! bash scripts/ci/upload-build.sh "$PLATFORM" "$BUILD_ARTIFACT" >/dev/null 2>&1; then
+            echo "Uploading the build to the internal distribution server failed." >&2
+            exit 1
+          fi
+
+      - name: Remove local build state
+        if: always()
+        run: |
+          set -euo pipefail
+          for path in "${GYM_BUILDLOG_PATH:-}" "$RUNNER_TEMP/DerivedData"; do
+            [[ -d "$path" ]] && find "$path" -depth -delete
+          done
+          if [[ -n "${BUILD_ARTIFACT:-}" ]]; then
+            rm -f -- "$BUILD_ARTIFACT"
+          fi

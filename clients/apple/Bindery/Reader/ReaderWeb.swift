@@ -1,0 +1,292 @@
+import BinderyKit
+import OSLog
+import SwiftUI
+import WebKit
+
+/// The web view that draws one chapter of an EPUB at a time.
+///
+/// The book is served to it from the zip under a made-up scheme, and that is all it can
+/// reach: no request leaves the device, and a content-security policy allows the book no
+/// script at all — the reader's own is injected by the app, outside the page's policy. A
+/// book is a document here, not an application.
+final class ReaderWeb: NSObject {
+    static let scheme = "bindery-reader"
+    static let origin = "bindery-reader://local"
+    private static let bookPrefix = "/book/"
+    private static let stylesheet = "/__bindery/reader.css"
+
+    struct Events {
+        var progress: (_ spineIndex: Int, _ progression: Double, _ page: Int, _ pages: Int, _ byReader: Bool) -> Void = { _, _, _, _, _ in }
+        /// The reader turned past the first (-1) or last (+1) page of the chapter.
+        var edge: (Int) -> Void = { _ in }
+        var tap: () -> Void = {}
+        var internalLink: (_ spineIndex: Int, _ fragment: String?) -> Void = { _, _ in }
+        var externalLink: (URL) -> Void = { _ in }
+        /// The chapter is laid out and placed; it can be shown.
+        var ready: () -> Void = {}
+    }
+
+    let webView: WKWebView
+    var epub: Epub?
+    var events = Events()
+    private(set) var spineIndex = -1
+    private var settings: [String: Any] = [:]
+    /// The settings the chapter on screen was loaded with, to catch a change made while it loaded.
+    private var loadedSettings = ""
+    private let bridge = Bridge()
+
+    private static let readerScript = resource("reader", "js")
+    private static let readerStyles = resource("reader", "css")
+
+    private static func resource(_ name: String, _ ext: String) -> String {
+        Bundle.main.url(forResource: name, withExtension: ext).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+    }
+
+    private static var warm: WKWebView?
+
+    /// Starts the web engine's processes before a book is opened. Launching them is the
+    /// slow part of showing a first page; a blank page pays for it ahead of time.
+    static func prewarm() {
+        guard warm == nil else { return }
+        let view = WKWebView(frame: .zero)
+        view.loadHTMLString("", baseURL: nil)
+        warm = view
+    }
+
+    override init() {
+        let configuration = WKWebViewConfiguration()
+        configuration.setURLSchemeHandler(bridge, forURLScheme: Self.scheme)
+        configuration.userContentController.add(bridge, name: "bindery")
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.preferredContentMode = .mobile
+        configuration.mediaTypesRequiringUserActionForPlayback = .all
+        #if os(iOS)
+        configuration.dataDetectorTypes = []
+        #endif
+
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+
+        bridge.owner = self
+        webView.navigationDelegate = bridge
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
+        #if os(iOS)
+        webView.isOpaque = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.showsHorizontalScrollIndicator = false
+        webView.scrollView.alwaysBounceHorizontal = false
+        #else
+        webView.allowsMagnification = false
+        #endif
+    }
+
+    /// The script-message handler keeps this alive through the web view; let go of it.
+    func close() {
+        webView.stopLoading()
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+        webView.configuration.userContentController.removeAllUserScripts()
+        events = Events()
+    }
+
+    // ------------------------------------------------------------------ commands
+
+    func load(_ index: Int, progression: Double, anchor: String? = nil) {
+        guard let epub, epub.spine.indices.contains(index) else { return }
+        spineIndex = index
+        loadedSettings = Self.json(settings)
+
+        let initial: [String: Any] = [
+            "settings": settings, "progression": min(1, max(0, progression)), "anchor": anchor ?? NSNull(),
+            "hasPrevious": index > 0, "hasNext": index < epub.spine.count - 1,
+        ]
+        // What reader.js calls `BinderyHost`: on Android a Java object, here a few
+        // functions that post to the app.
+        let shim = """
+        window.BinderyHost = (function () {
+          var post = function (m) { window.webkit.messageHandlers.bindery.postMessage(m); };
+          window.addEventListener('error', function (e) { post({ t: 'error', m: String(e.message) + ' @' + e.lineno }); });
+          var initial = \(Self.literal(Self.json(initial)));
+          return {
+            initial: function () { return initial; },
+            ready: function () { post({ t: 'ready' }); },
+            tap: function () { post({ t: 'tap' }); },
+            edge: function (d) { post({ t: 'edge', d: d }); },
+            link: function (u) { post({ t: 'link', u: u }); },
+            progress: function (p, page, pages, by) { post({ t: 'progress', p: p, page: page, pages: pages, by: by }); }
+          };
+        })();
+        """
+
+        let scripts = webView.configuration.userContentController
+        scripts.removeAllUserScripts()
+        scripts.addUserScript(WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        scripts.addUserScript(WKUserScript(source: Self.readerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+
+        let path = epub.spine[index].href.split(separator: "/")
+            .map { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-._~"))) ?? String($0) }
+            .joined(separator: "/")
+        if let url = URL(string: Self.origin + Self.bookPrefix + path) {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    /// - Parameter zoom: page zoom, which is how a Mac scales text; 1 on iOS.
+    func apply(_ settings: [String: Any], zoom: Double, background: Color, paged: Bool) {
+        self.settings = settings
+        #if os(iOS)
+        let color = UIColor(background)
+        webView.backgroundColor = color
+        webView.scrollView.backgroundColor = color
+        webView.scrollView.isScrollEnabled = !paged
+        webView.scrollView.bounces = !paged
+        webView.underPageBackgroundColor = color
+        #else
+        webView.underPageBackgroundColor = NSColor(background)
+        webView.pageZoom = zoom
+        #endif
+        run("window.Bindery && Bindery.apply(\(Self.json(settings)))")
+    }
+
+    func next() { run("window.Bindery && Bindery.next()") }
+    func previous() { run("window.Bindery && Bindery.previous()") }
+    func goTo(_ progression: Double) { run("window.Bindery && Bindery.goTo(\(min(1, max(0, progression))))") }
+    func anchor(_ id: String) { run("window.Bindery && Bindery.anchor(\(Self.literal(id)))") }
+
+    private func run(_ script: String) {
+        webView.evaluateJavaScript(script + "; void 0", completionHandler: nil)
+    }
+
+    private static func json(_ value: [String: Any]) -> String {
+        (try? JSONSerialization.data(withJSONObject: value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    /// A string as a JavaScript string literal.
+    private static func literal(_ string: String) -> String {
+        let encoded = (try? JSONEncoder().encode(string)).map { String(decoding: $0, as: UTF8.self) } ?? "\"\""
+        return encoded.replacing("\u{2028}", with: "\\u2028").replacing("\u{2029}", with: "\\u2029")
+    }
+
+    // ------------------------------------------------------------------ from the page
+
+    /// The path inside the EPUB a reader-origin URL names, or nil for anywhere else.
+    private static func bookPath(_ url: URL) -> String? {
+        guard url.scheme == scheme, url.host() == "local" else { return nil }
+        let path = url.path(percentEncoded: false)
+        return path.hasPrefix(bookPrefix) ? String(path.dropFirst(bookPrefix.count)) : nil
+    }
+
+    fileprivate func message(_ body: [String: Any]) {
+        switch body["t"] as? String {
+        case "ready":
+            let current = Self.json(settings)
+            if current != loadedSettings {
+                loadedSettings = current
+                run("window.Bindery && Bindery.apply(\(current))")
+            }
+            events.ready()
+        case "error": Logger(subsystem: "com.unrealjune.bindery", category: "reader").error("reader.js: \((body["m"] as? String) ?? "", privacy: .public)")
+        case "tap": events.tap()
+        case "edge": events.edge((body["d"] as? Int) ?? 0)
+        case "link": (body["u"] as? String).flatMap(URL.init(string:)).map(link)
+        case "progress":
+            events.progress(spineIndex, (body["p"] as? Double) ?? 0, (body["page"] as? Int) ?? 0, (body["pages"] as? Int) ?? 1, (body["by"] as? Bool) ?? false)
+        default: break
+        }
+    }
+
+    fileprivate func link(_ url: URL) {
+        guard let path = Self.bookPath(url) else {
+            if url.scheme == "http" || url.scheme == "https" { events.externalLink(url) }
+            return
+        }
+        guard let index = epub?.spineIndex(of: path) else { return }
+        let fragment = url.fragment(percentEncoded: false).flatMap { $0.isEmpty ? nil : $0 }
+
+        if index != spineIndex {
+            events.internalLink(index, fragment)
+        } else if let fragment {
+            anchor(fragment)
+        } else {
+            goTo(0)
+        }
+    }
+
+    fileprivate func response(for url: URL) -> (HTTPURLResponse, Data)? {
+        func reply(_ status: Int, _ type: String, _ data: Data, document: Bool = false) -> (HTTPURLResponse, Data)? {
+            var headers = ["Content-Type": type, "Content-Length": String(data.count), "Cache-Control": "no-store"]
+            if document {
+                headers["Content-Security-Policy"] = "default-src 'self' \(Self.scheme): data: blob:; script-src 'none'; "
+                    + "style-src 'self' \(Self.scheme): 'unsafe-inline'; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'"
+            }
+            return HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers).map { ($0, data) }
+        }
+
+        guard url.host() == "local" else { return reply(403, "text/plain", Data()) }
+        if url.path(percentEncoded: false) == Self.stylesheet {
+            return reply(200, "text/css; charset=utf-8", Data(Self.readerStyles.utf8))
+        }
+        guard let path = Self.bookPath(url), let resource = epub?.resource(path) else { return reply(404, "text/plain", Data()) }
+
+        if resource.mediaType == "application/xhtml+xml" || resource.mediaType == "text/html" {
+            let body = ChapterDocument.inject(resource.data, stylesheet: Self.stylesheet)
+            return reply(200, resource.mediaType + "; charset=utf-8", body, document: true)
+        }
+        return reply(200, resource.mediaType, resource.data)
+    }
+
+    /// The web view's delegates, kept apart so the web view does not own the reader.
+    fileprivate final class Bridge: NSObject, WKURLSchemeHandler, WKScriptMessageHandler, WKNavigationDelegate {
+        weak var owner: ReaderWeb?
+
+        func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+            guard let url = task.request.url, let (response, data) = owner?.response(for: url) else {
+                task.didFailWithError(URLError(.fileDoesNotExist))
+                return
+            }
+            task.didReceive(response)
+            task.didReceive(data)
+            task.didFinish()
+        }
+
+        func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
+            owner?.message(body)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let url = action.request.url else { return .cancel }
+            // Navigation is the app's: only the chapters it loads itself go through. A link
+            // the page script did not catch is reported, never followed.
+            if action.targetFrame?.isMainFrame == true, ReaderWeb.bookPath(url) != nil, action.navigationType == .other {
+                return .allow
+            }
+            if action.navigationType == .linkActivated { owner?.link(url) }
+            return .cancel
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // If the page script never reports in, show the chapter anyway rather than nothing.
+            Task { [weak owner] in
+                try? await Task.sleep(for: .milliseconds(700))
+                owner?.events.ready()
+            }
+        }
+    }
+}
+
+#if os(iOS)
+struct ReaderWebView: UIViewRepresentable {
+    let web: ReaderWeb
+    func makeUIView(context: Context) -> WKWebView { web.webView }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}
+#else
+struct ReaderWebView: NSViewRepresentable {
+    let web: ReaderWeb
+    func makeNSView(context: Context) -> WKWebView { web.webView }
+    func updateNSView(_ view: WKWebView, context: Context) {}
+}
+#endif

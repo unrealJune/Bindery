@@ -17,11 +17,27 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
+      # NuGet downloads: restored everywhere, saved from main only.
+      - name: Restore the NuGet package cache
+        id: nuget-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/*.fsproj', 'global.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
       - uses: azure/setup-helm@v5
       - name: Build
         run: dotnet build Bindery.sln --configuration Release
       - name: Test
         run: dotnet test Bindery.sln --configuration Release --no-build
+      - name: Save the NuGet package cache
+        if: github.ref == 'refs/heads/main' && steps.nuget-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ steps.nuget-cache.outputs.cache-primary-key }}
+
       - name: Helm lint
         run: helm lint deploy/helm/bindery
       - name: Helm template
@@ -55,9 +71,24 @@ jobs:
       - name: Plugin conformance self-test (sandboxed UI tier)
         run: python tests/conformance/run.py --self-test --stub-ui-mode sandboxed --no-color
 
-      - name: Build and smoke-test host image
+      - uses: docker/setup-buildx-action@v4
+
+      # Layer caches are written by main only (here and in images.yml) and read by every pull
+      # request: a cache a pull request writes lands in its own scope, where nothing else can
+      # read it, and only crowds the repository's cache budget.
+      - name: Build host image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          push: false
+          load: true
+          tags: bindery-host:ci
+          cache-from: type=gha,scope=bindery
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=bindery,mode=max' || '' }}
+
+      - name: Smoke-test host image
         run: |
-          docker build -t bindery-host:ci .
           docker run -d --name bindery-host-ci \
             -p 8081:8080 \
             -e Bindery__Auth__Mode=None \
@@ -108,7 +139,7 @@ jobs:
           load: true
           tags: bindery-plugin-fanficfare:ci
           cache-from: type=gha,scope=fanficfare
-          cache-to: type=gha,scope=fanficfare,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=fanficfare,mode=max' || '' }}
 
       # Started the way the chart runs it — unprivileged, read-only root, /work the only
       # writable path. If a dependency bump breaks that posture, it fails here and not in
@@ -204,7 +235,7 @@ jobs:
           load: true
           tags: bindery-plugin-hedgerow:ci
           cache-from: type=gha,scope=hedgerow
-          cache-to: type=gha,scope=hedgerow,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=hedgerow,mode=max' || '' }}
 
       # Unlike FanFicFare's, this plugin keeps durable state — ingested chapters, source
       # attribution, manual ordering — so /work is a real volume rather than a tmpfs of
@@ -290,7 +321,7 @@ jobs:
           load: true
           tags: bindery-plugin-bibliocommons:ci
           cache-from: type=gha,scope=bibliocommons
-          cache-to: type=gha,scope=bibliocommons,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=bibliocommons,mode=max' || '' }}
 
       - name: Start plugin
         run: |
@@ -361,7 +392,7 @@ jobs:
           load: true
           tags: bindery-plugin-wpserial:ci
           cache-from: type=gha,scope=wpserial
-          cache-to: type=gha,scope=wpserial,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=wpserial,mode=max' || '' }}
 
       - name: Start plugin
         run: |
@@ -413,7 +444,7 @@ jobs:
           load: true
           tags: bindery-plugin-annas-archive:ci
           cache-from: type=gha,scope=annas-archive
-          cache-to: type=gha,scope=annas-archive,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=annas-archive,mode=max' || '' }}
       - name: Test search, download and conformance with a loopback archive
         run: |
           docker run --rm --read-only --network none --tmpfs /tmp:rw,size=32m \

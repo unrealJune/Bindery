@@ -4,6 +4,9 @@ name: Android
 # has its own workflow, run only when it — or the contract it is built on — changes.
 on:
   workflow_dispatch:
+  # GitHub evicts cache entries unused for 7 days; a weekly run on main keeps them warm.
+  schedule:
+    - cron: '23 10 * * 1'
   pull_request:
     paths:
       - 'clients/android/**'

@@ -1,0 +1,4 @@
+# The Apple team is set per machine or per CI environment, never committed.
+app_identifier("com.unrealjune.bindery")
+package_name("com.unrealjune.bindery")
+team_id(ENV["APPLE_TEAM_ID"]) if ENV["APPLE_TEAM_ID"]

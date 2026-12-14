@@ -1,0 +1,41 @@
+name: Apple
+
+# The iPhone, iPad and Mac reader builds on its own toolchain, so it has its own workflow,
+# run only when it — or the contract it is built on — changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'clients/apple/**'
+      - 'docs/CLIENT-API.md'
+      - 'docs/client-api.openapi.yaml'
+      - '.github/workflows/apple.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'clients/apple/**'
+      - '.github/workflows/apple.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  apple:
+    # The app needs the iOS 26.1 / macOS 26 SDKs; use the newest Xcode the runner has.
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: clients/apple
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Unit tests
+        run: swift test
+        working-directory: clients/apple/BinderyKit
+      - name: Build for Mac
+        run: Tools/build.sh mac
+      - name: Build for iPhone simulator
+        run: Tools/build.sh ios

@@ -1,0 +1,126 @@
+name: Mobile internal builds
+
+# Builds an installable release of the Android and Apple readers whenever main's copy of them
+# changes (or on demand, from any branch), uploads each to the internal app-distribution server
+# over Tailscale, and posts the install links to a private Discord channel. Nothing that names
+# the server, the tailnet or a link reaches this public repository's logs.
+#
+# Each platform runs only once its signing exists, switched on with a repository variable
+# (Settings > Secrets and variables > Actions > Variables):
+#   ANDROID_INTERNAL_BUILDS=true   once the internal-builds environment has the keystore secrets
+#   IOS_INTERNAL_BUILDS=true       once the signing repository holds the ad hoc profiles
+# Until then the jobs are skipped, not failed. docs/MOBILE-BUILDS.md lists every secret.
+#
+# Adapted from the PR-build pipeline of crypt-o-graphic/streetCryptid and everycode.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'clients/**'
+      - 'scripts/ci/**'
+      - '.github/workflows/mobile-internal.yml'
+      - '.github/workflows/mobile-build-platform.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-internal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_android:
+    name: Android
+    if: vars.ANDROID_INTERNAL_BUILDS == 'true'
+    uses: ./.github/workflows/mobile-build-platform.yml
+    with:
+      platform: android
+    secrets: inherit
+
+  build_ios:
+    name: iOS
+    if: vars.IOS_INTERNAL_BUILDS == 'true'
+    uses: ./.github/workflows/mobile-build-platform.yml
+    with:
+      platform: ios
+    secrets: inherit
+
+  notify:
+    name: Post the install links
+    needs:
+      - build_android
+      - build_ios
+    # Only when at least one platform was switched on and attempted.
+    if: >-
+      ${{
+        always() &&
+        (vars.ANDROID_INTERNAL_BUILDS == 'true' || vars.IOS_INTERNAL_BUILDS == 'true')
+      }}
+    runs-on: ubuntu-24.04
+    environment: internal-builds
+    timeout-minutes: 5
+    env:
+      IOS_RESULT: ${{ needs.build_ios.result }}
+      ANDROID_RESULT: ${{ needs.build_android.result }}
+      IOS_PATH: ${{ needs.build_ios.outputs.install_path }}
+      ANDROID_PATH: ${{ needs.build_android.outputs.install_path }}
+      IOS_SECONDS: ${{ needs.build_ios.outputs.build_seconds }}
+      ANDROID_SECONDS: ${{ needs.build_android.outputs.build_seconds }}
+      COMMIT_SHA: ${{ github.sha }}
+      COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+      REF_NAME: ${{ github.ref_name }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      DISTRIBUTOR_BASE_URL: ${{ secrets.DISTRIBUTOR_BASE_URL }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Summarize
+        run: |
+          set -euo pipefail
+          line() {
+            local took=""
+            if [[ "${3:-}" =~ ^[0-9]{1,9}$ ]]; then took="$(printf ' in %dm %02ds' "$(($3 / 60))" "$(($3 % 60))")"; fi
+            case "$2" in
+              success) echo "- **$1:** uploaded$took" ;;
+              skipped) echo "- **$1:** not built (switched off)" ;;
+              *) echo "- **$1:** failed" ;;
+            esac
+          }
+          {
+            echo "### Internal builds"
+            line Android "$ANDROID_RESULT" "$ANDROID_SECONDS"
+            line iOS "$IOS_RESULT" "$IOS_SECONDS"
+            echo
+            echo "Install links are on the distribution server, not in this public log."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Optional: without a webhook the builds are still on the distribution server.
+      - name: Post to Discord
+        if: env.DISCORD_WEBHOOK_URL != ''
+        run: |
+          set -euo pipefail
+          base="${DISTRIBUTOR_BASE_URL%/}"
+          ios_url=""
+          android_url=""
+          [[ -n "${IOS_PATH:-}" ]] && ios_url="${base}${IOS_PATH}"
+          [[ -n "${ANDROID_PATH:-}" ]] && android_url="${base}${ANDROID_PATH}"
+          # All output suppressed: no URL, host or webhook may reach the public log.
+          if ! IOS_URL="$ios_url" ANDROID_URL="$android_url" bash scripts/ci/notify-builds.sh >/dev/null 2>&1; then
+            echo "Could not post the install links to Discord." >&2
+            exit 1
+          fi
+
+      - name: Fail if a build that ran did not succeed
+        run: |
+          set -euo pipefail
+          for result in "$ANDROID_RESULT" "$IOS_RESULT"; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
