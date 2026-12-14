@@ -4,9 +4,9 @@
 // what a Mac and an iPad keyboard need added: the wheel, the arrow keys, and text scale
 // done in CSS. Keep the two in step; the host interface is the same on both.
 //
-// One chapter (spine item) is one document. Paginated, the body is a single CSS column the
-// width of the screen and the chapter's remaining columns sit off to the right; turning a
-// page moves the body left by one screen. The app is told about progress as a fraction of
+// One chapter (spine item) is one document. Paginated, the chapter is a single CSS column
+// the width of the screen and its remaining columns sit off to the right; a page is a
+// window onto one of them, and turning slides one page over another (see below). The app is told about progress as a fraction of
 // the chapter, never as a page number — pages depend on this screen and this font.
 (function () {
   'use strict';
@@ -55,31 +55,137 @@
   applySettings(settings);
 
   // ------------------------------------------------------------ paginated layout
+  //
+  // The chapter is held twice, as two sheets one over the other. Each sheet is a window the
+  // size of the screen onto the chapter's columns, and can show any page of it. At rest the
+  // top sheet shows this page and the one beneath shows the next; turning forward slides the
+  // top sheet off to the left, and turning back slides the previous page in over this one.
+  // One copy of the text cannot be in two places, which is why there are two.
 
-  function shift(x, animate) {
-    var body = document.body;
-    body.style.transition = animate ? 'transform 280ms cubic-bezier(0.2, 0, 0, 1)' : 'none';
-    body.style.transform = 'translate3d(' + x + 'px, 0, 0)';
+  var sheets = [];
+  var top = 0;        // which sheet is the page being read
+  var arranged = 0;   // the turn the sheets are set up for: 1 forward, -1 back, 0 at rest
+  var finishTurn = null;
+  var turnTimer = 0;
+
+  function flowOf(sheet) { return sheet.firstChild; }
+
+  function wrap() {
+    var sheet = document.createElement('div');
+    sheet.className = 'b-page';
+    var flow = document.createElement('div');
+    flow.className = 'b-flow';
+    while (document.body.firstChild) flow.appendChild(document.body.firstChild);
+    sheet.appendChild(flow);
+    document.body.appendChild(sheet);
+    sheets = [sheet];
   }
 
-  function place(animate) {
-    shift(-page * width, animate);
+  function spare() {
+    if (sheets.length > 1) return;
+    var copy = sheets[0].cloneNode(true);
+    document.body.appendChild(copy);
+    sheets.push(copy);
   }
 
-  function unshifted(measure) {
-    var body = document.body;
-    var transform = body.style.transform;
-    body.style.transition = 'none';
-    body.style.transform = 'none';
-    var value = measure();
-    body.style.transform = transform;
-    return value;
+  function byId(id) {
+    try { return sheets[top].querySelector('#' + CSS.escape(id)); } catch (ignored) { return null; }
+  }
+
+  function show(sheet, index) {
+    flowOf(sheet).style.transform = 'translate3d(' + (-index * width) + 'px, 0, 0)';
+  }
+
+  function slide(sheet, x) {
+    sheet.style.transition = 'none';
+    sheet.style.transform = 'translate3d(' + x + 'px, 0, 0)';
+  }
+
+  function finishNow() {
+    if (!finishTurn) return;
+    var done = finishTurn;
+    finishTurn = null;
+    clearTimeout(turnTimer);
+    done();
+  }
+
+  function animate(sheet, x, done) {
+    void sheet.offsetWidth; // the sheet's starting place has to be seen before it can move from it
+    sheet.style.transition = 'transform 320ms cubic-bezier(0.2, 0, 0, 1)';
+    sheet.style.transform = 'translate3d(' + x + 'px, 0, 0)';
+    finishTurn = done;
+    turnTimer = setTimeout(finishNow, 340);
+  }
+
+  // At rest: this page on top, the next one waiting under it.
+  function settle() {
+    var over = sheets[top];
+    var under = sheets[1 - top];
+    slide(over, 0);
+    over.style.zIndex = '2';
+    over.style.visibility = '';
+    over.classList.remove('b-moving');
+    over.inert = false;
+    show(over, page);
+    if (under) {
+      slide(under, 0);
+      under.style.zIndex = '1';
+      under.style.visibility = page + 1 < pages ? '' : 'hidden';
+      under.classList.remove('b-moving');
+      under.inert = true;
+      show(under, page + 1);
+    }
+    arranged = 0;
+  }
+
+  function arrange(direction) {
+    if (arranged === direction) return;
+    if (arranged) settle();
+    var over = sheets[top];
+    var under = sheets[1 - top];
+    if (direction > 0 || page === 0) {
+      // Past either end of the chapter there is nothing of this document's to uncover.
+      if (direction < 0) under.style.visibility = 'hidden';
+      over.classList.add('b-moving');
+    } else {
+      show(under, page - 1);
+      under.style.visibility = '';
+      under.style.zIndex = '3';
+      slide(under, -width);
+      under.classList.add('b-moving');
+    }
+    arranged = direction;
+  }
+
+  // Finishes the turn the sheets are arranged for, or puts them back.
+  function turn(direction, commit) {
+    arrange(direction);
+    var over = sheets[top];
+    var under = sheets[1 - top];
+    var next = page + direction;
+
+    if (next < 0 || next >= pages) {
+      animate(over, 0, settle);
+      if (commit) host.edge(direction);
+      return;
+    }
+    if (!commit) {
+      if (direction > 0) animate(over, 0, settle);
+      else animate(under, -width, settle);
+      return;
+    }
+    animate(direction > 0 ? over : under, direction > 0 ? -width - 40 : 0, function () {
+      top = 1 - top;
+      page = next;
+      settle();
+      report(true);
+    });
   }
 
   function pageOfElement(element) {
-    return unshifted(function () {
-      return Math.max(0, Math.floor((element.getBoundingClientRect().left + 1) / width));
-    });
+    var flow = element.closest('.b-flow');
+    var left = element.getBoundingClientRect().left - flow.getBoundingClientRect().left;
+    return Math.max(0, Math.floor((left + 1) / width));
   }
 
   function pageOfProgression(progression) {
@@ -87,26 +193,39 @@
   }
 
   function layout() {
-    if (!document.body) return;
+    if (!sheets.length) return;
+    finishNow();
 
     if (!settings.paged) {
-      document.body.style.transform = 'none';
+      var shown = sheets[top];
+      shown.style.transition = 'none';
+      shown.style.transform = 'none';
+      shown.style.zIndex = '';
+      shown.style.visibility = '';
+      shown.style.display = '';
+      shown.classList.remove('b-moving');
+      shown.inert = false;
+      flowOf(shown).style.transform = 'none';
+      if (sheets[1 - top]) sheets[1 - top].style.display = 'none';
+      arranged = 0;
       pages = 1;
       page = 0;
       var range = Math.max(1, root.scrollHeight - window.innerHeight);
-      var element = anchor && document.getElementById(anchor);
+      var element = anchor && byId(anchor);
       window.scrollTo(0, element ? element.getBoundingClientRect().top + window.scrollY - settings.top : target * range);
       return;
     }
 
+    spare();
+    sheets[0].style.display = '';
+    sheets[1].style.display = '';
     window.scrollTo(0, 0);
     width = window.innerWidth;
-    var total = unshifted(function () { return root.scrollWidth; });
-    pages = Math.max(1, Math.ceil((total - 1) / width));
+    pages = Math.max(1, Math.ceil((flowOf(sheets[top]).scrollWidth - 1) / width));
 
-    var anchored = anchor && document.getElementById(anchor);
+    var anchored = anchor && byId(anchor);
     page = anchored ? Math.min(pages - 1, pageOfElement(anchored)) : pageOfProgression(target);
-    place(false);
+    settle();
   }
 
   function progression() {
@@ -140,18 +259,23 @@
     });
   }
 
-  function go(next, animate) {
+  function go(next, animated) {
     if (!settings.paged) {
       window.scrollBy({ top: (next > page ? 1 : -1) * (window.innerHeight - settings.top - settings.bottom - 24), behavior: 'smooth' });
       return;
     }
+    finishNow();
     if (next < 0 || next >= pages) {
-      place(animate);
+      settle();
       host.edge(next < 0 ? -1 : 1);
       return;
     }
+    if (animated && Math.abs(next - page) === 1) {
+      turn(next - page, true);
+      return;
+    }
     page = next;
-    place(animate);
+    settle();
     report(true);
   }
 
@@ -160,6 +284,36 @@
   function selecting() {
     var selection = window.getSelection();
     return !!selection && !selection.isCollapsed;
+  }
+
+  // A drag moves the page with the finger, by `dx` from where it rests. A touch drives this
+  // here; a Mac trackpad drives it from the app (Bindery.drag), which can see when the
+  // fingers lift and the wheel events here cannot.
+  function dragTo(dx) {
+    finishNow();
+    if (!dx) { settle(); return; }
+    var direction = dx < 0 ? 1 : -1;
+    arrange(direction);
+    dx = Math.max(-width, Math.min(width, dx));
+    var next = page + direction;
+    // Past either end of the chapter the page resists: there is something there (the next
+    // chapter), but it is not this document's to show.
+    if (next < 0 || next >= pages) slide(sheets[top], dx * 0.35);
+    else if (direction > 0) slide(sheets[top], dx);
+    else slide(sheets[1 - top], dx - width);
+  }
+
+  function dragEnd(dx, fast) {
+    lastDrag = Date.now();
+    finishNow();
+    if (!dx) { cancelDrag(); return; }
+    turn(dx < 0 ? 1 : -1, Math.abs(dx) > width * 0.18 || (fast && Math.abs(dx) > 24));
+  }
+
+  function cancelDrag() {
+    finishNow();
+    if (arranged) turn(arranged, false);
+    else settle();
   }
 
   var touch = null;
@@ -180,10 +334,7 @@
     }
 
     event.preventDefault();
-    // Past either end of the chapter the page resists: there is something there (the next
-    // chapter), but it is not this document's to show.
-    var atEdge = (page === 0 && dx > 0) || (page === pages - 1 && dx < 0);
-    shift(-page * width + (atEdge ? dx * 0.35 : dx), false);
+    dragTo(dx);
   }, { passive: false });
 
   document.addEventListener('touchend', function (event) {
@@ -191,19 +342,18 @@
     var dx = event.changedTouches[0].clientX - touch.x;
     var fast = Math.abs(dx) / Math.max(1, Date.now() - touch.at) > 0.4;
     touch = null;
-    lastDrag = Date.now();
-
-    if (Math.abs(dx) > width * 0.18 || (fast && Math.abs(dx) > 24)) go(page + (dx < 0 ? 1 : -1), true);
-    else place(true);
+    dragEnd(dx, fast);
   }, { passive: true });
 
   document.addEventListener('touchcancel', function () {
-    if (touch && touch.dragging) place(true);
+    if (touch && touch.dragging) cancelDrag();
     touch = null;
   }, { passive: true });
 
   document.addEventListener('click', function (event) {
     if (Date.now() - lastDrag < 350) { event.preventDefault(); return; }
+    var chapter = event.target.closest ? event.target.closest('.b-chapter-nav button') : null;
+    if (chapter) { host.edge(Number(chapter.dataset.direction)); return; }
     if (event.target.closest && event.target.closest('.b-chapter-nav')) return;
 
     var link = event.target.closest ? event.target.closest('a') : null;
@@ -269,6 +419,8 @@
 
   // ------------------------------------------------------------ start
 
+  // The buttons are found by the click handler above, so the copy of them in the second
+  // sheet works as well as the first.
   function chapterNav() {
     if (!init.hasPrevious && !init.hasNext) return;
     var nav = document.createElement('div');
@@ -277,18 +429,18 @@
     function button(label, direction) {
       var element = document.createElement('button');
       element.textContent = label;
-      element.addEventListener('click', function () { host.edge(direction); });
+      element.dataset.direction = String(direction);
       nav.appendChild(element);
     }
 
     if (init.hasPrevious) button('Previous chapter', -1);
     if (init.hasNext) button('Next chapter', 1);
     document.body.appendChild(nav);
-    nav.style.display = settings.paged ? 'none' : 'flex';
   }
 
   function start() {
     chapterNav();
+    wrap();
     layout();
     ready = true;
     root.classList.add('b-ready');
@@ -305,11 +457,11 @@
   window.Bindery = {
     apply: function (next) {
       applySettings(next);
-      var nav = document.querySelector('.b-chapter-nav');
-      if (nav) nav.style.display = next.paged ? 'none' : 'flex';
       // Twice: the first frame applies the styles, the second sees their layout.
       requestAnimationFrame(function () { requestAnimationFrame(relayout); });
     },
+    drag: function (dx) { if (ready && settings.paged) dragTo(dx); },
+    release: function (dx, fast) { if (ready && settings.paged) dragEnd(dx, fast); },
     next: function () { go(page + 1, true); },
     previous: function () { go(page - 1, true); },
     goTo: function (value) {
