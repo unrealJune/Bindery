@@ -32,6 +32,12 @@
     root.classList.toggle('b-font', !!next.font);
     root.classList.toggle('b-lh', next.lineHeight > 0);
     root.classList.toggle('b-justify', !!next.justify);
+    root.classList.toggle('b-hyphens', !!next.hyphenate);
+    root.classList.toggle('b-bold', !!next.bold);
+    root.classList.toggle('b-letter', next.letterSpacing != null);
+    root.classList.toggle('b-word', next.wordSpacing != null);
+    root.classList.toggle('b-para', next.paragraphSpacing != null);
+    root.classList.toggle('b-indent', next.paragraphIndent != null);
 
     var style = root.style;
     style.setProperty('--b-bg', next.bg);
@@ -43,6 +49,11 @@
     style.setProperty('--b-bottom', next.bottom + 'px');
     style.setProperty('--b-font', next.font || 'inherit');
     style.setProperty('--b-lh', next.lineHeight > 0 ? String(next.lineHeight) : 'normal');
+    // Spacing in em, so it grows with the text; null leaves the book's own.
+    style.setProperty('--b-letter', (next.letterSpacing || 0) + 'em');
+    style.setProperty('--b-word', (next.wordSpacing || 0) + 'em');
+    style.setProperty('--b-para', (next.paragraphSpacing || 0) + 'em');
+    style.setProperty('--b-indent', (next.paragraphIndent || 0) + 'em');
   }
 
   applySettings(settings);
@@ -262,7 +273,71 @@
 
   window.addEventListener('load', relayoutSoon);
 
+  // ------------------------------------------------------------ search
+
+  // The `occurrence`th match of `query` in the chapter's text, counted the way the app's
+  // search counts (BookSearch.kt): case ignored, white space runs as one space. Selected,
+  // so it shows, and the page it is on becomes the reader's. Not found: `fallback`, the
+  // match's place as a fraction of the chapter.
+  function find(query, occurrence, fallback) {
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        return node.parentElement && node.parentElement.closest('.b-chapter-nav, script, style')
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var text = '';
+    var map = [];     // for each character of `text`, its node and offset
+    var space = true;
+    for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+      var value = node.nodeValue;
+      for (var i = 0; i < value.length; i++) {
+        var c = value[i];
+        if (/\s/.test(c)) {
+          if (space) continue;
+          c = ' ';
+          space = true;
+        } else {
+          space = false;
+        }
+        text += c.toLowerCase();
+        map.push([node, i]);
+      }
+      // Blocks end words even when the markup has no space between them.
+      var block = node.parentElement && /^(P|DIV|LI|H[1-6]|BLOCKQUOTE|TR)$/.test(node.parentElement.tagName);
+      if (block && !space && node === node.parentElement.lastChild) { text += ' '; map.push([node, value.length]); space = true; }
+    }
+
+    var needle = query.trim().replace(/\s+/g, ' ').toLowerCase();
+    var at = -1;
+    for (var n = 0; n <= occurrence; n++) {
+      at = text.indexOf(needle, at + 1);
+      if (at < 0) break;
+    }
+    if (at < 0 || !needle) { target = fallback; anchor = null; layout(); report(true); return; }
+
+    var range = document.createRange();
+    var start = map[at];
+    var end = map[at + needle.length - 1];
+    range.setStart(start[0], start[1]);
+    range.setEnd(end[0], Math.min(end[0].nodeValue.length, end[1] + 1));
+
+    if (settings.paged) {
+      var left = unshifted(function () { return range.getBoundingClientRect().left; });
+      page = Math.max(0, Math.min(pages - 1, Math.floor((left + 1) / width)));
+      place(false);
+    } else {
+      var top0 = range.getBoundingClientRect().top + window.scrollY;
+      window.scrollTo(0, Math.max(0, top0 - window.innerHeight / 3));
+    }
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    report(true);
+  }
+
   window.Bindery = {
+    find: function (query, occurrence, fallback) { if (ready) find(query, occurrence, fallback); },
     apply: function (next) {
       applySettings(next);
       var nav = document.querySelector('.b-chapter-nav');
