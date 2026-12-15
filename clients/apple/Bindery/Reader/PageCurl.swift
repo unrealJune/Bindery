@@ -66,6 +66,9 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
     /// since the slide and scroll modes hold the web view themselves.
     func attach() {
         hold(in: current)
+        // The reader may have moved while the curl was off screen: catch up and photograph.
+        photosOf = ""
+        placeChanged()
     }
 
     func setPaper(_ color: UIColor) {

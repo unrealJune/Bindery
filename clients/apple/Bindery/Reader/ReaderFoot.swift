@@ -5,8 +5,8 @@ import SwiftUI
 ///
 /// While reading it is only where you are — "22 of 60 · 89%" over a hairline of progress,
 /// faint enough to forget. Press and hold it and it grows, under the same finger, into a
-/// scrubber across the page; slide to anywhere in the book and let go to go there. With the
-/// controls shown it is a scrubber already.
+/// scrubber across the page; slide to anywhere in the book and let go to go there. Showing
+/// the controls leaves it as it is.
 ///
 /// After any jump — the scrubber, the contents, a link, a search — a small glass back
 /// button waits in the corner to return to where you were reading. It leaves when it is
@@ -23,7 +23,8 @@ struct ReaderFoot: View {
     @State private var scrubStart = 0.0
     @State private var width = 1.0
 
-    private var expanded: Bool { reader.chromeShown || held }
+    /// Only a press and hold grows it; showing the controls leaves it as it is.
+    private var expanded: Bool { held }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -32,7 +33,7 @@ struct ReaderFoot: View {
             ZStack {
                 if expanded { scrubber } else { quiet }
             }
-            .gesture(holdOrTap, isEnabled: !reader.chromeShown)
+            .gesture(holdOrTap)
             .frame(maxWidth: .infinity)
             // The foot stays centred under the page whether or not the back button is there.
             Color.clear.frame(width: reader.returnPoint == nil ? 0 : 44, height: 1)
