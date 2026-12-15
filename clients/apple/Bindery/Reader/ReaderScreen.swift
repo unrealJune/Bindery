@@ -70,6 +70,9 @@ private struct ReaderContent: View {
                     .allowsHitTesting(false)
 
                 chrome
+                #if os(iOS)
+                titleLine(insets.top, palette)
+                #endif
 
                 ReaderFoot(
                     reader: reader, palette: palette, paged: settings.paginated,
@@ -131,6 +134,33 @@ private struct ReaderContent: View {
     }
 
     // ------------------------------------------------------------------ controls
+
+    #if os(iOS)
+    /// The book and chapter, in plain text (not glass: it is not a button) in the gap between
+    /// the Dynamic Island and the first line of text, while the controls are shown.
+    private func titleLine(_ top: CGFloat, _ palette: ReaderPalette) -> some View {
+        VStack {
+            if reader.chromeShown {
+                HStack(spacing: 4) {
+                    Text(reader.title).fontWeight(.semibold).foregroundStyle(palette.textColor.opacity(0.85))
+                    if let chapter = reader.chapterTitle { Text("· \(chapter)") }
+                }
+                .font(.caption)
+                .foregroundStyle(palette.textColor.opacity(0.5))
+                .lineLimit(1)
+                .padding(.horizontal, 40)
+                .padding(.top, max(top - 10, 24))
+                .accessibilityAddTraits(.isHeader)
+                .transition(.opacity)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+        .ignoresSafeArea(edges: .top)
+        .allowsHitTesting(false)
+        .animation(.smooth(duration: 0.25), value: reader.chromeShown)
+    }
+    #endif
 
     /// Only a banner comes down from the top now: the controls live in the foot of the page.
     private var chrome: some View {

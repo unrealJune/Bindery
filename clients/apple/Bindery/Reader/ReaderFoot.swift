@@ -12,9 +12,8 @@ import SwiftUI
 /// sits in the foot beside the page count, to return to where you were reading. It leaves
 /// when it is used, or once you have read on a few pages from where you landed.
 ///
-/// Tapping the page brings the controls into the same row: close on the left, contents and
-/// text settings on the right, and the book's title over the page count. Nothing is drawn
-/// at the top of the page.
+/// Tapping the page brings the controls into the same row: back to the shelf on the left,
+/// contents and text settings on the right. The title shows at the top meanwhile.
 struct ReaderFoot: View {
     @Bindable var reader: ReaderModel
     let palette: ReaderPalette
@@ -45,7 +44,7 @@ struct ReaderFoot: View {
         ZStack {
             if controls {
                 HStack(spacing: 10) {
-                    Button("Back to the Shelf", systemImage: "chevron.down", action: close)
+                    Button("Back to the Shelf", systemImage: "chevron.backward", action: close)
                         .modifier(GlassIcon())
                     Spacer(minLength: 0)
                     GlassEffectContainer(spacing: 10) {
@@ -81,15 +80,6 @@ struct ReaderFoot: View {
 
     private var quiet: some View {
         VStack(spacing: 5) {
-            if controls {
-                HStack(spacing: 4) {
-                    Text(reader.title).fontWeight(.semibold).foregroundStyle(palette.textColor.opacity(0.85))
-                    if let chapter = reader.chapterTitle { Text("· \(chapter)") }
-                }
-                .font(.caption)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            }
             HStack(spacing: 6) {
                 if let point = reader.returnPoint {
                     // A link in the line, not a floating button: it belongs to the page.
