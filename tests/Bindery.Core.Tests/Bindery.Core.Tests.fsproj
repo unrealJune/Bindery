@@ -15,6 +15,7 @@
     <Compile Include="WorkIdentityTests.fs" />
     <Compile Include="UpdatePolicyTests.fs" />
     <Compile Include="HighlightTests.fs" />
+    <Compile Include="ReadwiseTests.fs" />
     <Compile Include="DomainTests.fs" />
     <Compile Include="EpubTests.fs" />
     <Compile Include="OpdsAtomTests.fs" />

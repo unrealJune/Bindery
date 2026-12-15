@@ -872,6 +872,71 @@ namespace Bindery.Host.Data.Migrations
                     b.ToTable("ReadProgress");
                 });
 
+            modelBuilder.Entity("Bindery.Host.Data.ReadwiseAccountEntity", b =>
+                {
+                    b.Property<string>("Owner")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("ConnectedAt")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Failures")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("LastSyncAt")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("NeedsAttention")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("NextAttemptAt")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProtectedToken")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Owner");
+
+                    b.ToTable("ReadwiseAccounts");
+                });
+
+            modelBuilder.Entity("Bindery.Host.Data.ReadwiseExportEntity", b =>
+                {
+                    b.Property<Guid>("HighlightId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Author")
+                        .HasMaxLength(1024)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Gone")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Owner")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("RemoteId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("Revision")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(511)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("HighlightId");
+
+                    b.HasIndex("Owner", "RemoteId");
+
+                    b.ToTable("ReadwiseExports");
+                });
+
             modelBuilder.Entity("Bindery.Host.Data.SeriesEntity", b =>
                 {
                     b.Property<int>("Id")

@@ -56,6 +56,7 @@ Three durable claims:
 | `Library/` | `LibraryStore` writes and reads the book directory; `LibraryScanner` reindexes it; `ShelfService` says whose shelf each book is on |
 | `Catalog/` | Paging, search and grouping queries behind both the UI and the feeds |
 | `Highlights/` | What people marked and wrote: the service every change goes through, and the file beside each book |
+| `Readwise/` | Copying a person's highlights to their own Readwise account |
 | `Downloads/` | The queue, the worker, and the runner that drives one job to completion |
 | `Plugins/` | Registry, resolver, HTTP client, settings store, UI proxy |
 | `Opds/` | The feed endpoints and URL construction |
@@ -177,6 +178,13 @@ They are the one thing here that cannot be fetched again, so they are not only i
 merges that file back in. A highlight is anchored by its words rather than an offset,
 because a serial's file is replaced whenever it gains a chapter. Merging two books moves
 their highlights to the one that stays.
+
+**Readwise** is a copy, not a source. A person pastes their own access token, which is
+sealed to them with Data Protection; `ReadwiseWorker` then sends what changed and carries
+edits and deletions across. Nothing is read back. What to do about each highlight and what
+each answer means are pure functions in `Bindery.Core.Readwise`. A refused token stops that
+person's sync until they give another, and one they deleted at Readwise is not sent again.
+`Bindery:Readwise:Enabled` turns the feature off for an install.
 
 ## Plugin UI
 

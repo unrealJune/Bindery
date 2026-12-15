@@ -267,18 +267,20 @@ the strictest about it: a library card is a person's.
   `NotificationCategories`. Message text is plain, and subjects are single-line — titles
   come from library data, and a newline in a mail header is header injection.
 
-## Highlights
+## Highlights and Readwise
 
 - **Change highlights only through `HighlightService`.** It keeps the index and
   `bindery.highlights.json` in step; a row written past it is lost or undone by a rescan.
   Take `ShelfService`'s gate before its gate, never after.
-- **Every highlight query filters by owner**, like circulation.
+- **Every highlight and Readwise query filters by owner**, like circulation.
 - **A highlight's words are its anchor** (`docs/CLIENT-API.md` §5.2). Never delete one
   because its passage could not be found.
 - **There are five colors, in `Bindery.Core.Highlights.colors`.** Every client has its own
   list to match; adding one means all of them, and the spec first.
 - **`marks.js` exists twice, byte for byte** (`clients/android`, `clients/apple`).
   `node --test clients/marks.test.mjs` fails when they differ.
+- **Readwise is one way.** What to send and what an answer means is `Bindery.Core.Readwise`.
+  The token is sealed to its owner; never log a request body, which is what someone reads.
 
 ## Supplements
 

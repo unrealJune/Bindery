@@ -1775,6 +1775,8 @@ form > label {
 .highlight-edit[open] { flex-basis: 100%; }
 .highlight-edit form { display: flex; flex-direction: column; gap: var(--s2); max-width: 40rem; margin-top: var(--s4); }
 .highlight-edit textarea { min-height: 6rem; resize: vertical; }
+.readwise-terms { max-width: 68ch; margin: var(--s3) 0 var(--s5); }
+
 .highlight-colors { display: flex; gap: var(--s4); margin: 0; padding: 0; border: 0; }
 .highlight-colors legend {
     margin-bottom: var(--s2);

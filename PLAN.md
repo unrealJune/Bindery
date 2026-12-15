@@ -357,8 +357,10 @@ Migration `AddCirculationAndNotifications` is additive and touches no book table
 
 **Highlights and notes have since shipped** (`docs/CLIENT-API.md` §5): per person, made in
 the Android, Apple and KOReader clients, listed and edited on the web, and kept in a file
-beside each book so they survive the database. Still out: highlighting in the web
-interface, which has no reader.
+beside each book so they survive the database. `Readwise/` copies them one way to the
+accounts of people who connect one. Still out: highlighting in the web interface, which has
+no reader, and reading highlights back from Readwise or from Apple Books, which offers no
+way in or out.
 
 ## 11. Known risks
 

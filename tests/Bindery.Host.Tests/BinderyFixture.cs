@@ -84,6 +84,8 @@ public class BinderyFixture : IAsyncLifetime
             ["Bindery:Notifications:Email:PickupDirectory"] = MailPath,
             // Tests drive syncs and deliveries themselves; background loops would race them.
             ["Bindery:Circulation:SyncEnabled"] = "false",
+            ["Bindery:Readwise:SyncEnabled"] = "false",
+            ["Bindery:Readwise:BaseUrl"] = "http://readwise.invalid/",
             ["Bindery:Notifications:PollInterval"] = "01:00:00"
         };
 

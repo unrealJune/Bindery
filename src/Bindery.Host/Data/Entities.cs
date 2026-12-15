@@ -512,6 +512,56 @@ public class HighlightEntity
     public long Revision { get; set; }
 }
 
+/// <summary>One person's connection to their Readwise account. Every query filters by owner.</summary>
+public class ReadwiseAccountEntity
+{
+    [MaxLength(200)]
+    public string Owner { get; set; } = string.Empty;
+
+    /// <summary>The access token, encrypted and sealed to the owner. Never rendered or logged.</summary>
+    public string ProtectedToken { get; set; } = string.Empty;
+
+    public DateTimeOffset ConnectedAt { get; set; }
+
+    public DateTimeOffset? LastSyncAt { get; set; }
+
+    /// <summary>Not before this: Readwise asked for a pause, or is not answering.</summary>
+    public DateTimeOffset? NextAttemptAt { get; set; }
+
+    public int Failures { get; set; }
+
+    /// <summary>The token was refused. Nothing is sent until its owner gives another.</summary>
+    public bool NeedsAttention { get; set; }
+}
+
+/// <summary>
+/// The copy of one highlight at Readwise. Rebuildable: without it the highlight is sent
+/// again, and Readwise recognises it.
+/// </summary>
+public class ReadwiseExportEntity
+{
+    public Guid HighlightId { get; set; }
+
+    [MaxLength(200)]
+    public string Owner { get; set; } = string.Empty;
+
+    /// <summary>Null when Readwise would not take it, or it was removed there by us.</summary>
+    public long? RemoteId { get; set; }
+
+    /// <summary>The highlight's revision when it was last sent.</summary>
+    public long Revision { get; set; }
+
+    /// <summary>The person deleted it at Readwise. It is not sent again.</summary>
+    public bool Gone { get; set; }
+
+    /// <summary>The title and author it was filed under there.</summary>
+    [MaxLength(511)]
+    public string Title { get; set; } = string.Empty;
+
+    [MaxLength(1024)]
+    public string? Author { get; set; }
+}
+
 /// <summary>
 /// One person's account at a library, connected through a circulation plugin (protocol 3.8).
 /// </summary>
