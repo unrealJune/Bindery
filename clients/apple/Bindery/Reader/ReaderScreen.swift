@@ -66,7 +66,7 @@ private struct ReaderContent: View {
                 // on screen does not run the frames its layout waits for.
                 palette.backgroundColor
                     .ignoresSafeArea()
-                    .opacity(reader.chapterShown ? 0 : 1)
+                    .opacity(reader.chapterShown || reader.paperShown ? 0 : 1)
                     .allowsHitTesting(false)
 
                 chrome
@@ -81,6 +81,20 @@ private struct ReaderContent: View {
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, max(insets.bottom, 10) - 4)
                     .ignoresSafeArea(edges: .bottom)
+
+                #if os(iOS)
+                // The book stays in full view behind the text settings, to see them take
+                // effect, but a touch on it only puts them away.
+                if showingText {
+                    Color.clear
+                        .contentShape(.rect)
+                        .ignoresSafeArea()
+                        .gesture(DragGesture(minimumDistance: 0).onEnded { _ in showingText = false })
+                        .accessibilityLabel("Close Text and Theme")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { showingText = false }
+                }
+                #endif
             }
             .onChange(of: Appearance(settings: settings, palette: palette, top: insets.top, bottom: insets.bottom), initial: true) { _, appearance in
                 appearance.apply(to: reader.web)
@@ -136,14 +150,9 @@ private struct ReaderContent: View {
     private var edited: HighlightRecord? { reader.editing.flatMap { id in reader.held.first { $0.id == id } } }
 
     /// The book's pages: paper that curls, or the web view turning its own.
-    @ViewBuilder
     private func page(_ settings: ReaderSettings, _ palette: ReaderPalette) -> some View {
         #if os(iOS)
-        if settings.pageTurn == .curl {
-            PageCurlView(curl: reader.curl, paper: palette.backgroundColor)
-        } else {
-            ReaderWebView(web: reader.web)
-        }
+        PagesView(curl: reader.curl, paper: palette.backgroundColor, curls: settings.pageTurn == .curl)
         #else
         ReaderWebView(web: reader.web)
         #endif
@@ -266,6 +275,16 @@ private struct Appearance: Equatable {
         #endif
     }
 
+    /// What the foot of the page needs above the safe area. On iOS its buttons stand 40
+    /// points into the page when they are shown, and the text should end clear of them.
+    private var foot: CGFloat {
+        #if os(iOS)
+        52
+        #else
+        26
+        #endif
+    }
+
     func apply(to web: ReaderWeb) {
         // A Mac scales text by zooming the page, which scales CSS pixels with it; lengths
         // meant in points are divided back.
@@ -296,7 +315,7 @@ private struct Appearance: Equatable {
             "selection": palette.selection,
             "margin": (Double(settings.margin) / zoom).rounded(),
             "top": (Double(top + 28) / zoom).rounded(), // room for the title line under the island
-            "bottom": (Double(max(bottom, 10) + 26) / zoom).rounded(),
+            "bottom": (Double(max(bottom, 10) + foot) / zoom).rounded(),
         ], zoom: zoom, background: palette.backgroundColor, paged: settings.paginated)
     }
 }

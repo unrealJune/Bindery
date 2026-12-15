@@ -30,6 +30,8 @@ final class ReaderModel {
     private(set) var offer: PositionRecord?
     /// False while a chapter is being laid out, so it never flashes its first page.
     private(set) var chapterShown = false
+    /// The curl's paper lies over the page, showing the chapter that is opening under it.
+    var paperShown = false
     var chromeShown = false
     /// Set by a jump; the back button at the foot of the page returns here.
     private(set) var returnPoint: ReturnPoint?
@@ -427,6 +429,9 @@ final class ReaderModel {
     func close() {
         searchTask?.cancel()
         flush()
+        #if os(iOS)
+        curlView?.close()
+        #endif
         web.close()
     }
 }

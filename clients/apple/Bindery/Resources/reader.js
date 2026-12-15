@@ -71,6 +71,14 @@
 
   applySettings(settings);
 
+  function sameLayout(a, b) {
+    function rest(all) {
+      return JSON.stringify(Object.keys(all).sort().filter(function (key) { return key !== 'curl'; })
+        .map(function (key) { return [key, all[key]]; }));
+    }
+    return rest(a) === rest(b);
+  }
+
   // ------------------------------------------------------------ paginated layout
   //
   // The chapter is held twice, as two sheets one over the other. Each sheet is a window the
@@ -114,7 +122,10 @@
     flowOf(sheet).style.transform = 'translate3d(' + (-index * width) + 'px, 0, 0)';
   }
 
+  // On whole device pixels: between them, text following a finger blurs and sharpens.
   function slide(sheet, x) {
+    var dots = window.devicePixelRatio || 1;
+    x = Math.round(x * dots) / dots;
     sheet.style.transition = 'none';
     sheet.style.transform = 'translate3d(' + x + 'px, 0, 0)';
   }
@@ -129,10 +140,10 @@
 
   function animate(sheet, x, done) {
     void sheet.offsetWidth; // the sheet's starting place has to be seen before it can move from it
-    sheet.style.transition = 'transform 320ms cubic-bezier(0.2, 0, 0, 1)';
+    sheet.style.transition = 'transform 210ms cubic-bezier(0.2, 0, 0, 1)';
     sheet.style.transform = 'translate3d(' + x + 'px, 0, 0)';
     finishTurn = done;
-    turnTimer = setTimeout(finishNow, 340);
+    turnTimer = setTimeout(finishNow, 230);
   }
 
   // At rest: this page on top, the next one waiting under it.
@@ -175,6 +186,8 @@
     arranged = direction;
   }
 
+  function chapterBeyond(direction) { return !!(direction < 0 ? init.hasPrevious : init.hasNext); }
+
   // Finishes the turn the sheets are arranged for, or puts them back.
   function turn(direction, commit) {
     arrange(direction);
@@ -183,8 +196,10 @@
     var next = page + direction;
 
     if (next < 0 || next >= pages) {
-      animate(over, 0, settle);
-      if (commit) host.edge(direction);
+      // Into another chapter the page leaves as any other does, and the chapter opens on
+      // the empty paper. At the end of the book it falls back.
+      if (commit && chapterBeyond(direction)) animate(over, -direction * (width + 40), function () { host.edge(direction); });
+      else animate(over, 0, settle);
       return;
     }
     if (!commit) {
@@ -333,9 +348,8 @@
     arrange(direction);
     dx = Math.max(-width, Math.min(width, dx));
     var next = page + direction;
-    // Past either end of the chapter the page resists: there is something there (the next
-    // chapter), but it is not this document's to show.
-    if (next < 0 || next >= pages) slide(sheets[top], dx * 0.35);
+    // Past either end of the book the page resists.
+    if (next < 0 || next >= pages) slide(sheets[top], chapterBeyond(direction) ? dx : dx * 0.35);
     else if (direction > 0) slide(sheets[top], dx);
     else slide(sheets[1 - top], dx - width);
   }
@@ -368,6 +382,9 @@
     if (!touch.dragging) {
       if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.2 || selecting()) return;
       touch.dragging = true;
+      // The page moves from here: from where the finger first touched, it would jump.
+      touch.x = event.touches[0].clientX;
+      return event.preventDefault();
     }
 
     event.preventDefault();
@@ -561,7 +578,9 @@
 
   window.Bindery = {
     apply: function (next) {
+      var same = sameLayout(settings, next);
       applySettings(next);
+      if (same) return; // only which way pages turn: they are laid out as they were
       // Twice: the first frame applies the styles, the second sees their layout.
       requestAnimationFrame(function () { requestAnimationFrame(relayout); });
     },
