@@ -1,6 +1,6 @@
 # Bindery Client API
 
-**Version 1.0 — normative.** Machine-readable form: [`client-api.openapi.yaml`](client-api.openapi.yaml).
+**Version 1.2 — normative.** Machine-readable form: [`client-api.openapi.yaml`](client-api.openapi.yaml).
 Change this document before changing code, the same as the plugin protocol.
 
 This is the contract between a Bindery server and a *native reading app*: something that
@@ -9,9 +9,9 @@ in `clients/android/` is the first client; the contract is written so that the s
 on any platform — needs nothing from the first.
 
 It is not OPDS. OPDS (`/opds`) remains the interface for ereaders that browse a catalog and
-fetch a file. This API exists because a syncing client needs three things OPDS does not
+fetch a file. This API exists because a syncing client needs four things OPDS does not
 give it: a cheap answer to "has anything changed?", a content hash per file so it knows
-*what* changed, and reading positions that follow a person across devices.
+*what* changed, and reading positions and highlights that follow a person across devices.
 
 ---
 
@@ -48,8 +48,8 @@ A token stands for the person who issued it, is stored hashed, and is revocable 
 A revoked or unknown token gets `401`; a client should then stop syncing, keep what it has
 downloaded readable, and ask to be paired again.
 
-A device token can read the shelf, download its files, and read and write reading
-positions. It cannot change the library, start downloads, or see settings. That boundary
+A device token can read the shelf, download its files, and read and write the person's
+reading positions and highlights. It cannot change the library, start downloads, or see settings. That boundary
 is the same one OPDS has, on purpose: a credential a phone holds should cost one
 revocation to lose.
 
@@ -72,11 +72,11 @@ address and ask the person before trusting it. The first request after pairing i
 
 ```jsonc
 {
-  "api":     { "version": "1.1" },
+  "api":     { "version": "1.2" },
   "server":  { "name": "Bindery", "version": "0.9.0" },
   "account": { "displayName": "Sam" },          // null when the server has no name for them
   "device":  { "id": "6f1d…", "name": "Pixel" }, // the token making the request
-  "capabilities": ["progress"],
+  "capabilities": ["progress", "highlights"],
   "telemetry": { "otlp": "https://otlp.example.com" }  // absent unless the operator set one
 }
 ```
@@ -272,7 +272,133 @@ bindery://position?book={id}&spine={spineIndex}&p={progression}&t={totalProgress
   a device that is offline; when that device is next online it sends the same reading
   itself, which changes nothing.
 
-## 5. How a client stays current
+## 5. Highlights and notes (capability `highlights`)
+
+A highlight is a passage a person marked, with an optional note. Highlights belong to the
+person, not the device: every device of theirs reads and writes the same set, and nobody
+else sees them.
+
+### 5.1 The `Highlight` object
+
+```jsonc
+{
+  "id": "5b7f0c1e-…",                  // a UUID the creating client picks
+  "bookId": "0b0c7c1e-…",
+  "text": "The passage, exactly as selected.",
+  "note": "What the person wrote",     // or null
+  "color": "yellow",                   // yellow | green | blue | pink | purple
+  "before": "up to 64 characters of the text just before it",   // or null
+  "after": "up to 64 characters of the text just after it",     // or null
+  "locator": { /* Locator (§4.1) of where the passage starts */ },
+  "chapter": "Chapter 12",             // the chapter's title, for display; or null
+  "createdAt":  "2026-12-11T22:14:03Z",
+  "modifiedAt": "2026-12-12T08:01:40Z",
+  "deleted": false
+}
+```
+
+A deleted highlight is a tombstone: `deleted` is `true`, `text` is empty, and `note`,
+`before`, `after` and `chapter` are null. Only its id, book and times still mean anything.
+
+### 5.2 Finding the passage in the book
+
+**The words are the anchor; the locator is a hint.** A serial's file is replaced whenever it
+gains a chapter, and engines count characters differently, so no offset is sent. To draw a
+highlight, a client:
+
+1. Compares text with **all white space and the characters U+00AD, U+200B, U+200C, U+200D
+   and U+FEFF removed** from both sides, case-sensitively. Engines disagree about white
+   space between paragraphs and about hyphenation; they agree about everything else.
+2. Looks for `text` in the spine item the locator resolves to (§4.1). If it occurs more than
+   once, takes the occurrence whose surroundings share the most characters with the end of
+   `before` and the start of `after`, and then the one nearest `locator.progression`.
+3. If it is not there, may look in the book's other spine items the same way.
+4. If it is nowhere, the author changed the passage. The highlight is **kept and listed**
+   with its text and note, only not drawn. A client must never delete a highlight because it
+   could not find it.
+
+Between blocks (paragraphs, list items), `text` carries a line break. `text` and `note` are
+plain text, never HTML, and a client must display them as such.
+
+### 5.3 `GET /highlights` — what has changed
+
+Query: `since` (an opaque cursor, omitted the first time), `size` (default 200, maximum 500).
+
+```jsonc
+{
+  "items": [ /* Highlight, oldest change first; tombstones included when `since` is given */ ],
+  "cursor": "1797035643112",
+  "more": false
+}
+```
+
+Store `cursor` once the items are stored, and send it as `since` next time; while `more` is
+true, ask again at once. A highlight changed twice between requests appears once, as it is
+now. A cursor the server does not recognise is answered as if none was sent.
+
+Every highlight of the person's is listed, including those for a book no longer on their
+shelf. A client shows the ones for books it has and keeps the rest, so that a book put back
+on the shelf has its highlights again.
+
+### 5.4 `POST /highlights` — creating, editing, deleting
+
+```jsonc
+{
+  "items": [
+    {
+      "id": "5b7f0c1e-…", "bookId": "0b0c7c1e-…",
+      "text": "…", "note": null, "color": "yellow",
+      "before": "…", "after": "…", "chapter": "…",
+      "locator": { /* Locator */ },
+      "createdAt": "2026-12-11T22:14:03Z", "modifiedAt": "2026-12-11T22:14:03Z"
+    },
+    { "id": "9c22…", "deleted": true, "modifiedAt": "2026-12-12T08:05:00Z" }
+  ]
+}
+```
+
+At most 200 items. Every item is a whole highlight or a deletion; there is no partial edit.
+The answer is `200` with one result per item, in order, and one bad item does not stop the
+others:
+
+```jsonc
+{
+  "results": [
+    { "id": "5b7f0c1e-…", "status": "stored", "highlight": { /* as the server now has it */ } },
+    { "id": "9c22…", "status": "not_found" }
+  ]
+}
+```
+
+| `status` | Meaning | The client should |
+|---|---|---|
+| `stored` | Written, or already exactly so | mark it as sent |
+| `superseded` | The server's version is newer | replace its own with `highlight` |
+| `not_found` | The book is not on the shelf, or there is nothing here to delete | for a deletion, stop sending it; otherwise **keep it unsent** and send it again with a later sync |
+| `invalid` | `message` says why | stop sending it as it is |
+
+- **The newest `modifiedAt` wins**, for edits and deletions alike. `modifiedAt` is when the
+  person made the change, not when it was sent. One in the future is clamped to now, and one
+  omitted is the time of the request.
+- **Sending is idempotent.** A request that timed out can be sent again unchanged.
+- **The server's `bookId` stands.** When two books are merged their highlights move to the
+  surviving book; an edit sent with the old `bookId` changes the highlight and not its book.
+- **Refused is not discarded.** A highlight answered `not_found` may exist nowhere but on the
+  device. The book can come back: one removed from the server and filed again from the same
+  source has the same `bookId` as before. A client must not mark such a highlight as sent,
+  and must not send it twice in one sync.
+- **A new highlight for a book that was merged into another** is stored on the surviving book
+  when the person holds it, and the answer's `highlight` says which.
+- **Nothing written is lost to a later change.** The server keeps the words an edit, a
+  deletion or a `superseded` answer replaced, for their owner to bring back on the web.
+  Bringing one back is an ordinary change, and devices hear of it as one (§5.3).
+- **Before forgetting a server** (unpairing, or pairing with another), a client sends what is
+  waiting, and says so if some highlights could not be sent.
+- Limits: `text` 1–8191 characters, `note` 8191, `before` and `after` 64 (longer is trimmed
+  on the side away from the passage), `chapter` 300 (trimmed).
+- `400` for a body that is not a list of items, or has more than 200.
+
+## 6. How a client stays current
 
 This is the loop the contract is designed around. It is guidance, not a requirement.
 
@@ -283,11 +409,15 @@ This is the loop the contract is designed around. It is guidance, not a requirem
    the person the book has new content. Books no longer listed → remove.
 4. Push positions changed locally since the last sync, then `GET /progress` and adopt any
    position whose `readAt` is newer than the local one.
+5. Push highlights changed locally (§5.4), then follow `GET /highlights` from the stored
+   cursor (§5.3). A highlight changed here and not yet accepted is never overwritten by one
+   that arrives.
 
 Reading must never wait on any of this. Everything a client needs to open a book is the
 file it already has.
 
-## 6. Changes
+## 7. Changes
 
 - **1.0** — first version.
 - **1.1** — the position handoff link (§4.6), and `telemetry` on the session (§3.1).
+- **1.2** — highlights and notes (§5).

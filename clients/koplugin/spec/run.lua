@@ -251,5 +251,135 @@ do
         and Locator.spineOf("/body[1]/DocFragment/body/p[2]") == 0 and Locator.spineOf("/body[2]/DocFragment[5]") == nil)
 end
 
+-- highlights
+do
+    local H = require("highlights")
+    local T0 = os.time{ year = 2026, month = 12, day = 14, hour = 12, min = 0, sec = 0 }
+    local ids = 0
+    local function options(now)
+        return {
+            now = now or T0 + 100,
+            uuid = function() ids = ids + 1; return "id-" .. ids end,
+            describe = function(a)
+                return { text = a.text, before = a.before, after = "x", chapter = a.chapter, locator = { spineIndex = 2, progression = 0.5, totalProgression = 0.1 } }
+            end,
+        }
+    end
+    local function mark(text, at, more)
+        local a = { drawer = "lighten", pos0 = "/body/DocFragment[3]/p.1", pos1 = "/body/DocFragment[3]/p.9", text = text, color = "yellow", datetime = H.toLocal(T0 + (at or 0)) }
+        for key, value in pairs(more or {}) do a[key] = value end
+        return a
+    end
+
+    check("white space and invisible characters do not count", H.squeeze(" a\194\160b\194\173c\226\128\139d\227\128\128e\239\187\191\n\tf") == "abcdef")
+    check("other characters survive squeezing", H.squeeze("“é” — 日本…") == "“é”—日本…")
+    check("characters are counted, not bytes", H.length("é日a") == 3 and H.firstChars("é日a", 2) == "é日" and H.lastChars("é日a", 2) == "日a")
+    check("what follows a passage is found by its squeezed length", H.after("ab cd\nef gh", 4) == "\nef gh")
+
+    local from, to = H.match("onestorytwostorythree", { text = "story", before = "two ", after = "three" })
+    check("the surroundings choose between repeats", from == 11 and to == 16)
+    from = H.match("onestoryonestoryone", { text = "story", locator = { progression = 0.6 } })
+    check("the place decides when the surroundings do not", from == 11)
+    check("words that are not there are not found", H.match("abc", { text = "xyz" }) == nil and H.match("abc", { text = " " }) == nil)
+
+    local needles = H.needles("one two three four five\nlast line here")
+    check("searches stay within a paragraph", needles[1] == "one two three four five" and needles[2] == "one two three four" and needles[3] == "one")
+    needles = H.needles("one two\nthe very last line here", true)
+    check("the end is searched from the last paragraph", needles[1] == "the very last line here" and needles[2] == "very last line here" and needles[3] == "here")
+
+    check("every Bindery colour comes back from KOReader as itself", (function()
+        for _, color in ipairs{ "yellow", "green", "blue", "pink", "purple" } do
+            if H.toBindery(H.toKOReader(color)) ~= color then return false end
+        end
+        return true
+    end)())
+    check("KOReader's other colours have a nearest one", H.toBindery("gray") == "yellow" and H.toBindery("olive") == "green" and H.toBindery("cyan") == "blue" and H.toBindery("red") == "pink" and H.toBindery("#123456") == "yellow")
+
+    check("instants are read in any offset", H.instant("1970-01-02T00:00:00Z") == 86400 and H.instant("2026-12-15T04:50:27.5+00:00") == H.instant("2026-12-15T05:50:27.5+01:00")
+        and H.iso(H.instant("2024-02-29T23:59:59Z")) == "2024-02-29T23:59:59Z")
+    check("local times round-trip", H.fromLocal(H.toLocal(T0)) == T0)
+
+    -- new, unchanged, edited, deleted
+    local notes = { mark("a passage", 0, { note = "why" }), { page = "x", datetime = H.toLocal(T0) }, mark("pdf", 1, { pos0 = { x = 1 } }) }
+    local links, items = {}, {}
+    check("a new highlight is taken", H.collect("b", notes, links, items, options()) and items["id-1"].text == "a passage" and items["id-1"].note == "why"
+        and items["id-1"].createdAt == H.iso(T0) and items["id-1"].dirty and items["id-2"] == nil)
+    check("looking again changes nothing", not H.collect("b", notes, links, items, options()))
+    local sent = H.outgoing(items, 10)
+    check("what is sent carries no bookkeeping", #sent == 1 and sent[1].dirty == nil and sent[1].bookId == "b")
+    H.settle(items, { { id = "id-1", status = "stored", highlight = { bookId = "b" } } })
+    check("once stored it is not sent again", not H.waiting(items) and not H.collect("b", notes, links, items, options()))
+
+    notes[1].color, notes[1].datetime_updated = "green", H.toLocal(T0 + 50)
+    check("a colour change is an edit, when it was made", H.collect("b", notes, links, items, options()) and items["id-1"].color == "green" and items["id-1"].modifiedAt == H.iso(T0 + 50))
+    H.settle(items, { { id = "id-1", status = "stored", highlight = { bookId = "b" } } })
+    notes[1].color = "olive"
+    check("a colour that means the same here is not", not H.collect("b", notes, links, items, options()))
+
+    local removed = table.remove(notes, 1)
+    check("deleting the annotation deletes the highlight", H.collect("b", notes, links, items, options()) and items["id-1"].deleted and items["id-1"].dirty and links["id-1"] == nil)
+    H.settle(items, { { id = "id-1", status = "stored" } })
+    check("a deletion the server has is forgotten", items["id-1"] == nil)
+
+    -- a book that is not on the shelf: kept, and tried again next time
+    items = { r = { id = "r", bookId = "b", text = "refused", dirty = true, modifiedAt = H.iso(T0) } }
+    local refused = {}
+    H.settle(items, { { id = "r", status = "not_found" } }, refused)
+    check("what the server has no book for stays to be sent", items.r.dirty and #H.outgoing(items, 10) == 1)
+    check("but only once in a sync", #H.outgoing(items, 10, refused) == 0)
+
+    -- KOReader's own "reset settings" keeps the annotations and drops what links them
+    items = { z = { id = "z", bookId = "b", text = "kept", color = "yellow", locator = {}, modifiedAt = H.iso(T0) } }
+    links = {}
+    check("resetting a book's settings neither deletes nor doubles", not H.collect("b", { mark("kept", 0) }, links, items, options())
+        and links.z ~= nil and not items.z.deleted and not items.z.dirty)
+
+    -- losing the book's settings file is not deleting
+    items = { z = { id = "z", bookId = "b", text = "kept", color = "pink", locator = {}, modifiedAt = H.iso(T0) } }
+    check("a lost settings file deletes nothing", not H.collect("b", {}, {}, items, options()) and #H.plan("b", {}, {}, items).add == 1)
+    check("a passage known to be missing is not looked for again", #H.plan("b", {}, {}, items, { z = true }).add == 0)
+    check("another book's highlights stay out of this one", #H.plan("c", {}, {}, items).add == 0)
+
+    -- the same passage, marked twice
+    links = {}
+    items = { z = { id = "z", bookId = "b", text = "a pass\nage", before = "so ", note = "theirs", color = "yellow", locator = {}, modifiedAt = H.iso(T0 - 50) } }
+    H.collect("b", { mark("a passage", 0, { before = "so " }) }, links, items, options())
+    check("the same passage from elsewhere is joined, not doubled", links.z ~= nil and items.z.note == "theirs" and not items.z.dirty and next(items, "z") == nil)
+    links = {}
+    H.collect("b", { mark("a passage", 0, { before = "then " }) }, links, items, options())
+    check("the same words somewhere else are another highlight", links.z == nil and next(links) ~= nil)
+
+    -- changes from elsewhere
+    local mine = mark("a passage")
+    links = { z = { at = mine.datetime, text = "a passage", color = "yellow", modified = T0, known = true } }
+    items = { z = { id = "z", bookId = "b", text = "a passage", note = "new", color = "pink", locator = {}, modifiedAt = H.iso(T0 + 60) } }
+    check("an edit from elsewhere is not mistaken for one made here", not H.collect("b", { mine }, links, items, options()))
+    local plan = H.plan("b", { mine }, links, items)
+    check("it is brought here", #plan.update == 1 and plan.update[1].annotation == mine and #plan.add == 0)
+    mine.note, mine.datetime_updated = "older", H.toLocal(T0 + 30)
+    check("an older edit made here gives way", not H.collect("b", { mine }, links, items, options()) and #H.plan("b", { mine }, links, items).update == 1)
+    mine.note, mine.datetime_updated = "newer", H.toLocal(T0 + 90)
+    check("a newer one wins", H.collect("b", { mine }, links, items, options()) and items.z.note == "newer" and items.z.dirty)
+    H.receive(items, { { id = "z", bookId = "b", deleted = true, modifiedAt = H.iso(T0 + 80) } })
+    check("a newer change waiting here outlives an older deletion", items.z.note == "newer")
+    H.receive(items, { { id = "Z", bookId = "b", deleted = true, modifiedAt = H.iso(T0 + 95) } })
+    plan = H.plan("b", { mine }, links, items)
+    check("a deletion from elsewhere removes the annotation", #plan.remove == 1 and plan.remove[1].id == "z" and not H.collect("b", { mine }, links, items, options(T0 + 92)))
+    links.z = nil
+    H.forget("b", links, items)
+    check("and is then forgotten", items.z == nil)
+
+    -- pairing again
+    links = { a = { at = mine.datetime, text = "a passage", color = "yellow", modified = T0 }, }
+    items = {}
+    H.collect("b", { mine }, links, items, options())
+    check("a highlight never sent before unpairing is sent after", links.a == nil and H.waiting(items))
+    links = { a = { at = mine.datetime, text = "a passage", color = "yellow", modified = T0, known = true } }
+    items = {}
+    check("one the server knew and no longer lists is left alone", not H.collect("b", { mine }, links, items, options()) and next(items) == nil)
+
+    check("every annotation made here keeps a time of its own", H.freeTime({ mark("a", 0), mark("b", 1) }, T0) == H.toLocal(T0 + 2))
+end
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

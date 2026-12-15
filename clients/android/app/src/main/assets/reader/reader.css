@@ -131,3 +131,12 @@ html.b-para p {
 html.b-indent p { text-indent: var(--b-indent) !important; }
 /* A paragraph after a heading or a break is not indented, as in a printed book. */
 html.b-indent :is(h1, h2, h3, h4, h5, h6, hr) + p { text-indent: 0 !important; }
+
+/* ---- highlights (marks.js): painted over the text, never part of it ---- */
+
+::highlight(b-yellow) { background-color: rgba(255, 208, 40, 0.42); }
+::highlight(b-green) { background-color: rgba(88, 200, 110, 0.38); }
+::highlight(b-blue) { background-color: rgba(80, 165, 255, 0.36); }
+::highlight(b-pink) { background-color: rgba(255, 105, 160, 0.36); }
+::highlight(b-purple) { background-color: rgba(165, 115, 250, 0.38); }
+::highlight(b-note) { text-decoration: underline; }

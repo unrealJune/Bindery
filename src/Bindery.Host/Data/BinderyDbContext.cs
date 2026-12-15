@@ -35,6 +35,12 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
     public DbSet<FeedTokenEntity> FeedTokens => Set<FeedTokenEntity>();
     public DbSet<ReadProgressEntity> ReadProgress => Set<ReadProgressEntity>();
 
+    public DbSet<HighlightEntity> Highlights => Set<HighlightEntity>();
+
+    public DbSet<ReadwiseAccountEntity> ReadwiseAccounts => Set<ReadwiseAccountEntity>();
+
+    public DbSet<ReadwiseExportEntity> ReadwiseExports => Set<ReadwiseExportEntity>();
+
     public DbSet<CirculationAccountEntity> CirculationAccounts => Set<CirculationAccountEntity>();
 
     public DbSet<CirculationItemEntity> CirculationItems => Set<CirculationItemEntity>();
@@ -213,6 +219,27 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
                 .WithMany()
                 .HasForeignKey(p => p.BookId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        model.Entity<HighlightEntity>(highlight =>
+        {
+            highlight.Property(h => h.Id).ValueGeneratedNever();
+            highlight.HasIndex(h => new { h.Owner, h.Revision });
+            highlight.HasIndex(h => h.BookId);
+
+            highlight.HasOne(h => h.Book)
+                .WithMany()
+                .HasForeignKey(h => h.BookId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        model.Entity<ReadwiseAccountEntity>(account => account.HasKey(a => a.Owner));
+
+        model.Entity<ReadwiseExportEntity>(export =>
+        {
+            export.HasKey(e => e.HighlightId);
+            export.Property(e => e.HighlightId).ValueGeneratedNever();
+            export.HasIndex(e => new { e.Owner, e.RemoteId });
         });
 
         model.Entity<CirculationAccountEntity>(account =>

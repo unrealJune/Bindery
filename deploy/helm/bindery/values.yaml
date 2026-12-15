@@ -131,6 +131,11 @@ bindery:
     # not reachable from outside. A `service`-mode plugin elsewhere needs a routable URL.
     notifyUrl: http://127.0.0.1:8080/bindery/v1/notify
 
+  readwise:
+    # Lets each person send a copy of their highlights to their own Readwise account, with a
+    # token they paste in the UI. Nothing is sent for anyone who has not connected one.
+    enabled: true
+
   circulation:
     # Library holds and loans through circulation plugins (docs/CIRCULATION.md). Each
     # person connects their own library cards in the UI; nothing here holds credentials.

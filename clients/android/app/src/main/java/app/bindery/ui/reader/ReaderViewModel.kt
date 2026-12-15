@@ -5,9 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import app.bindery.BinderyApp
+import app.bindery.data.HighlightRow
 import app.bindery.data.PositionRow
 import app.bindery.data.ReaderSettings
 import app.bindery.epub.Epub
+import app.bindery.epub.Passage
+import app.bindery.epub.Passages
 import app.bindery.epub.SearchHit
 import app.bindery.epub.search
 import app.bindery.sync.SyncWorker
@@ -20,7 +23,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 sealed interface ReaderUi {
     data object Loading : ReaderUi
@@ -31,8 +37,8 @@ sealed interface ReaderUi {
 /** Where the reader is right now. Pages are this screen's; the rest is the book's. */
 data class Place(val spineIndex: Int = 0, val progression: Double = 0.0, val page: Int = 0, val pages: Int = 1)
 
-/** "Show this place": a chapter, how far into it, and optionally an anchor or a search match in it. */
-data class Jump(val spineIndex: Int, val progression: Double, val anchor: String?, val serial: Int, val find: Find? = null)
+/** "Show this place": a chapter, how far into it, and optionally an anchor, a search match or a highlight in it. */
+data class Jump(val spineIndex: Int, val progression: Double, val anchor: String?, val serial: Int, val find: Find? = null, val highlight: String? = null)
 
 /** A search match to select once its chapter is open. */
 data class Find(val query: String, val occurrence: Int, val fallback: Double)
@@ -41,6 +47,9 @@ data class Find(val query: String, val occurrence: Int, val fallback: Double)
 data class ReturnPoint(val spineIndex: Int, val progression: Double, val total: Double)
 
 data class SearchState(val query: String = "", val hits: List<SearchHit> = emptyList(), val searching: Boolean = false)
+
+/** A highlight, and the chapter of this file it is in; null when the passage is no longer there. */
+data class PlacedHighlight(val row: HighlightRow, val spineIndex: Int?)
 
 class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewModel(app) {
     private val graph = (app as BinderyApp).graph
@@ -58,6 +67,13 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
     /** A later position from another of the person's devices, offered rather than imposed. */
     private val _offer = MutableStateFlow<PositionRow?>(null)
     val offer: StateFlow<PositionRow?> = _offer.asStateFlow()
+
+    private val _highlights = MutableStateFlow<List<PlacedHighlight>>(emptyList())
+    val highlights: StateFlow<List<PlacedHighlight>> = _highlights.asStateFlow()
+
+    /** The highlight whose colour and note are being looked at, by id. */
+    private val _editing = MutableStateFlow<String?>(null)
+    val editing: StateFlow<String?> = _editing.asStateFlow()
 
     /** Set after any jump — scrubber, contents, a link, a search — until used or read past. */
     private val _returnPoint = MutableStateFlow<ReturnPoint?>(null)
@@ -111,7 +127,10 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         _jump.value = Jump(index, progression, null, ++serial)
         _ui.value = ReaderUi.Ready(opened, book.title)
 
+        viewModelScope.launch { follow(opened) }
+
         // Asked after the book is on screen: reading never waits for the network.
+        viewModelScope.launch { graph.sync.refreshHighlights() }
         viewModelScope.launch { _offer.value = graph.sync.newerElsewhere(bookId) }
     }
 
@@ -145,10 +164,10 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
     }
 
     /** A jump somewhere else in the book, which the way back can undo. */
-    fun jump(spineIndex: Int, progression: Double, anchor: String?, find: Find? = null) {
+    fun jump(spineIndex: Int, progression: Double, anchor: String?, find: Find? = null, highlight: String? = null) {
         markReturn()
         moved = true
-        _jump.value = Jump(spineIndex, progression, anchor, ++serial, find)
+        _jump.value = Jump(spineIndex, progression, anchor, ++serial, find, highlight)
     }
 
     /** Here, as the place to come back to — unless a jump is already remembered: the way
@@ -241,6 +260,92 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         jump(hit.spineIndex, hit.progression, null, Find(_search.value.query, hit.occurrence, hit.progression))
     }
 
+    // ------------------------------------------------------------------ highlights
+
+    /** Keeps [highlights] current with the database, finding the chapter of each new one once. */
+    private suspend fun follow(book: Epub) {
+        val places = HashMap<String, Int?>()
+        graph.db.highlights().observe(bookId).collect { rows ->
+            val unplaced = rows.filter { it.id !in places }
+            if (unplaced.isNotEmpty()) {
+                places += withContext(Dispatchers.IO) {
+                    runCatching {
+                        Passages.place(unplaced.map { Passage(it.id, it.text, it.href, it.spineIndex, it.progression, it.totalProgression) }, book)
+                    }.getOrDefault(emptyMap())
+                }
+            }
+            _highlights.value = rows.map { PlacedHighlight(it, places[it.id]) }
+                .sortedWith(compareBy({ it.spineIndex ?: it.row.spineIndex }, { it.row.progression }, { it.row.createdAt }))
+        }
+    }
+
+    fun highlight(spineIndex: Int, selection: Selection, withNote: Boolean) {
+        val book = epub ?: return
+        val item = book.spine.getOrNull(spineIndex) ?: return
+        val now = System.currentTimeMillis()
+        val row = HighlightRow(
+            id = UUID.randomUUID().toString(),
+            bookId = bookId,
+            text = selection.text,
+            note = null,
+            color = settings.value?.highlightColor ?: HIGHLIGHT_COLORS.first(),
+            before = selection.before?.takeIf { it.isNotBlank() },
+            after = selection.after?.takeIf { it.isNotBlank() },
+            href = item.href,
+            spineIndex = spineIndex,
+            progression = selection.progression.coerceIn(0.0, 1.0),
+            totalProgression = book.totalProgression(spineIndex, selection.progression),
+            chapter = book.chapterTitle(spineIndex)?.take(300),
+            createdAt = now,
+            modifiedAt = now,
+        )
+        viewModelScope.launch {
+            graph.db.highlights().upsert(row)
+            if (withNote) _editing.value = row.id
+        }
+    }
+
+    fun edit(id: String?) {
+        _editing.value = id
+    }
+
+    /** One change at a time, in order: closing the editor saves, and must not undo a delete. */
+    private val changing = Mutex()
+
+    /** Outlives the screen: closing the book right after typing must not lose the note. */
+    fun change(id: String, color: String, note: String) {
+        graph.scope.launch {
+            changing.withLock {
+                val row = graph.db.highlights().find(id)?.takeUnless { it.deleted } ?: return@withLock
+                val written = note.trim().ifEmpty { null }
+                if (row.color == color && row.note == written) return@withLock
+                graph.db.highlights().upsert(row.copy(color = color, note = written, modifiedAt = after(row), dirty = true))
+            }
+        }
+    }
+
+    fun chooseColor(color: String) {
+        settings.value?.let { update(it.copy(highlightColor = color)) }
+    }
+
+    fun delete(id: String) {
+        _editing.value = null
+        graph.scope.launch {
+            changing.withLock {
+                val row = graph.db.highlights().find(id) ?: return@withLock
+                graph.db.highlights().upsert(row.copy(deleted = true, modifiedAt = after(row), dirty = true))
+            }
+        }
+    }
+
+    /** Now, or just after the last change when that came from a device whose clock is ahead. */
+    private fun after(row: HighlightRow) = maxOf(System.currentTimeMillis(), row.modifiedAt + 1)
+
+    fun show(highlight: PlacedHighlight) {
+        val index = highlight.spineIndex ?: return
+        jump(index, highlight.row.progression, null, highlight = highlight.row.id)
+    }
+
     fun acceptOffer() {
         val offered = _offer.value ?: return
         val book = epub ?: return
@@ -292,9 +397,9 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         saving?.cancel()
         graph.scope.launch {
             write()
-            graph.sync.pushPositions()
+            graph.sync.pushReading()
             // Whatever could not be sent (offline, mostly) goes when there is a network.
-            if (graph.db.positions().dirty().isNotEmpty()) SyncWorker.soon(getApplication())
+            if (graph.db.positions().dirty().isNotEmpty() || graph.db.highlights().dirty().isNotEmpty()) SyncWorker.soon(getApplication())
         }
     }
 

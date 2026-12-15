@@ -3,11 +3,15 @@ package app.bindery.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import androidx.room.withTransaction
+import app.bindery.data.ApiException
 import app.bindery.data.BinderyApi
 import app.bindery.data.BinderyDb
 import app.bindery.data.BookDto
 import app.bindery.data.BookFiles
 import app.bindery.data.BookRow
+import app.bindery.data.HighlightDto
+import app.bindery.data.HighlightRow
+import app.bindery.data.HighlightWriteDto
 import app.bindery.data.LibraryCheck
 import app.bindery.data.LocatorDto
 import app.bindery.data.PositionDto
@@ -43,7 +47,7 @@ data class SyncOutcome(
 )
 
 /**
- * Keeps the device's copy of the shelf current: the loop of docs/CLIENT-API.md §5.
+ * Keeps the device's copy of the shelf current: the loop of docs/CLIENT-API.md §6.
  *
  * One sync runs at a time, whoever asked — the worker, the app coming to the foreground,
  * or a pull on the library. Nothing here is needed to read: a book already on the device
@@ -79,6 +83,7 @@ class SyncEngine(
         try {
             refreshShelf(api)
             syncPositions(api)
+            syncHighlights(api)
             fetchCovers(api)
             val outcome = fetchFiles(api, onlyBook, beforeDownloads)
 
@@ -102,15 +107,25 @@ class SyncEngine(
         }
     }
 
-    /** Pushes reading positions without touching the shelf; cheap enough for every pause. */
-    suspend fun pushPositions() = mutex.withLock {
+    /** Pushes reading positions and highlights without touching the shelf; cheap enough for every pause. */
+    suspend fun pushReading() = quietly { api ->
+        push(api)
+        pushHighlights(api)
+    }
+
+    /** Highlights only, both ways: asked when a book opens, so it shows what was marked elsewhere. */
+    suspend fun refreshHighlights() = quietly(::syncHighlights)
+
+    private suspend fun quietly(work: suspend (BinderyApi) -> Unit) = mutex.withLock {
         val pairing = prefs.pairingNow()?.takeUnless { it.rejected } ?: return@withLock
         try {
-            push(BinderyApi(pairing.serverUrl, pairing.token))
+            work(BinderyApi(pairing.serverUrl, pairing.token))
         } catch (e: UnauthorizedException) {
             prefs.setRejected(true)
         } catch (_: IOException) {
             // Stays dirty; the next sync carries it.
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: RuntimeException) {
         }
     }
@@ -144,12 +159,18 @@ class SyncEngine(
 
     suspend fun want(bookId: String) = db.books().setWanted(bookId, true)
 
-    /** Forget the server: every book, cover and position that came from it. */
-    suspend fun unpair() = mutex.withLock {
+    /**
+     * Forget the server: every book, cover and position that came from it.
+     *
+     * @param keepHighlights the same person is about to pair with the same server again.
+     *   What they wrote while the old token was refused is nowhere but here.
+     */
+    suspend fun unpair(keepHighlights: Boolean = false) = mutex.withLock {
         prefs.unpair()
         db.withTransaction {
             db.books().clear()
             db.positions().clear()
+            if (!keepHighlights) db.highlights().clear()
         }
         files.clear()
         _state.value = SyncState()
@@ -237,6 +258,56 @@ class SyncEngine(
                 ),
             )
             db.positions().markPushed(row.bookId, row.readAt)
+        }
+    }
+
+    // ------------------------------------------------------------------ highlights
+
+    private suspend fun syncHighlights(api: BinderyApi) {
+        try {
+            pushHighlights(api)
+
+            do {
+                val page = api.highlights(prefs.highlightCursor())
+                db.withTransaction {
+                    for (remote in page.items) {
+                        // Changed here while this was on its way: that change is sent next, and
+                        // the server decides which of the two is newer.
+                        if (db.highlights().find(remote.id)?.dirty == true) continue
+                        if (remote.deleted) db.highlights().delete(remote.id) else db.highlights().upsert(remote.toRow())
+                    }
+                }
+                // After the rows, so a crash between the two repeats the page rather than skips it.
+                prefs.setHighlightCursor(page.cursor)
+            } while (page.more)
+        } catch (e: ApiException) {
+            // A server older than highlights. They wait here until it is not.
+            if (e.status != 404) throw e
+        }
+    }
+
+    private suspend fun pushHighlights(api: BinderyApi) {
+        for (batch in db.highlights().dirty().chunked(100)) {
+            val sent = batch.associateBy { it.id }
+            for (result in api.sendHighlights(batch.map { it.toWrite() })) {
+                val row = sent[result.id] ?: continue
+                val theirs = result.highlight
+
+                db.withTransaction {
+                    when {
+                        // Changed again in the meantime: that change is still to be sent.
+                        db.highlights().find(row.id)?.modifiedAt != row.modifiedAt -> Unit
+                        result.status == "superseded" && theirs != null ->
+                            if (theirs.deleted) db.highlights().delete(row.id) else db.highlights().upsert(theirs.toRow())
+                        row.deleted -> db.highlights().delete(row.id)
+                        // Its book is not on the shelf, which may change; until then this is
+                        // the only copy (CLIENT-API.md §5.4).
+                        result.status == "not_found" -> Unit
+                        // Stored, or refused as it is: either way there is nothing left to send.
+                        else -> db.highlights().markSent(row.id, row.modifiedAt)
+                    }
+                }
+            }
         }
     }
 
@@ -362,6 +433,22 @@ internal fun BookDto.toRow(old: BookRow?, downloadAll: Boolean): BookRow {
         coverRevision = old?.coverRevision,
         // A new file is a new chance; an old failure says nothing about it.
         downloadFailed = old?.downloadFailed == true && old.remoteSha == sha,
+    )
+}
+
+internal fun HighlightDto.toRow() = HighlightRow(
+    id = id, bookId = bookId, text = text, note = note, color = color, before = before, after = after,
+    href = locator.href, spineIndex = locator.spineIndex, progression = locator.progression, totalProgression = locator.totalProgression,
+    chapter = chapter, createdAt = parseInstant(createdAt), modifiedAt = parseInstant(modifiedAt), deleted = deleted, dirty = false,
+)
+
+internal fun HighlightRow.toWrite(): HighlightWriteDto {
+    val modified = Instant.ofEpochMilli(modifiedAt).toString()
+    if (deleted) return HighlightWriteDto(id, modified, deleted = true)
+    return HighlightWriteDto(
+        id = id, modifiedAt = modified, bookId = bookId, text = text, note = note, color = color, before = before, after = after,
+        locator = LocatorDto(href, spineIndex, progression, totalProgression), chapter = chapter,
+        createdAt = Instant.ofEpochMilli(createdAt).toString(),
     )
 }
 

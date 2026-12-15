@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What the reader adds to the menu over selected text. -->
+    <item type="id" name="highlight"/>
+    <item type="id" name="highlight_note"/>
+</resources>

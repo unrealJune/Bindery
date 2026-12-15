@@ -104,8 +104,36 @@ public struct SyncSettings: Codable, Sendable, Equatable {
 }
 
 public enum ReaderTheme: String, Codable, Sendable, CaseIterable { case system, light, sepia, dark, black }
-public enum ReaderFont: String, Codable, Sendable, CaseIterable { case publisher, serif, sans, rounded }
+/// The faces a reader can choose. All of them ship with iOS and macOS, so none is bundled.
+public enum ReaderFont: String, Codable, Sendable, CaseIterable {
+    case publisher, serif, sans, rounded
+    case athelas, charter, georgia, iowan, palatino, seravek, times
+}
 
+/// How a paginated book turns its pages.
+public enum PageTurn: String, Codable, Sendable, CaseIterable {
+    /// A sheet of paper that follows the finger, as Apple Books turns it. iPhone and iPad.
+    case curl
+    /// The page slides over the one beneath it.
+    case slide
+    /// No pages: the chapter is one long scroll.
+    case scroll
+
+    /// What a person who has never chosen gets: the curl where there is one.
+    public static var standard: PageTurn {
+        #if os(iOS)
+        .curl
+        #else
+        .slide
+        #endif
+    }
+}
+
+/// How the reader lays out a book. Every value that can mean "leave it as the book has it"
+/// uses `nil` (or 0, for the older line height) for that.
+///
+/// Decoded field by field: this is saved inside the shelf file, and a field added here must
+/// never make an older file unreadable, nor a field this version does not know lose the rest.
 public struct ReaderSettings: Codable, Sendable, Equatable {
     public var theme = ReaderTheme.system
     public var font = ReaderFont.publisher
@@ -116,10 +144,103 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
     /// Side margin in points.
     public var margin = 24
     public var justify = false
-    public var paginated = true
+    /// Break long words at the end of a line. Matters most for justified text.
+    public var hyphenate = true
+    /// Thicken every stroke, as Apple Books' Bold Text does.
+    public var bold = false
+    /// Extra space between letters, in em; nil leaves the book's.
+    public var letterSpacing: Double?
+    /// Extra space between words, in em; nil leaves the book's.
+    public var wordSpacing: Double?
+    /// Space between paragraphs, in em; nil leaves the book's.
+    public var paragraphSpacing: Double?
+    /// First-line indent, in em; nil leaves the book's.
+    public var paragraphIndent: Double?
+    /// Ignored (and kept as it was) when `paginated` is false.
+    public var pageTurn = PageTurn.standard
     public var keepScreenOn = true
+    /// The colour the next highlight is made in: the last one chosen.
+    public var highlightColor = HighlightColor.yellow
+
+    /// Kept for what was saved before `pageTurn`: paged or not.
+    public var paginated: Bool {
+        get { pageTurn != .scroll }
+        set {
+            if newValue == paginated { return }
+            pageTurn = newValue ? PageTurn.standard : .scroll
+        }
+    }
+
+    /// Whether the spacing, indent and weight are all the book's own.
+    public var usesBookLayout: Bool {
+        lineHeight == 0 && letterSpacing == nil && wordSpacing == nil && paragraphSpacing == nil
+            && paragraphIndent == nil && !bold
+    }
+
+    public mutating func resetLayout() {
+        lineHeight = 0
+        letterSpacing = nil
+        wordSpacing = nil
+        paragraphSpacing = nil
+        paragraphIndent = nil
+        bold = false
+    }
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case theme, font, textScale, lineHeight, margin, justify, hyphenate, bold
+        case letterSpacing, wordSpacing, paragraphSpacing, paragraphIndent
+        case pageTurn, paginated, keepScreenOn, highlightColor
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        let d = ReaderSettings()
+        theme = value(.theme, d.theme)
+        font = value(.font, d.font)
+        textScale = value(.textScale, d.textScale)
+        lineHeight = value(.lineHeight, d.lineHeight)
+        margin = value(.margin, d.margin)
+        justify = value(.justify, d.justify)
+        hyphenate = value(.hyphenate, d.hyphenate)
+        bold = value(.bold, d.bold)
+        letterSpacing = value(.letterSpacing, d.letterSpacing)
+        wordSpacing = value(.wordSpacing, d.wordSpacing)
+        paragraphSpacing = value(.paragraphSpacing, d.paragraphSpacing)
+        paragraphIndent = value(.paragraphIndent, d.paragraphIndent)
+        keepScreenOn = value(.keepScreenOn, d.keepScreenOn)
+        highlightColor = value(.highlightColor, d.highlightColor)
+        if let turn = try? c.decodeIfPresent(PageTurn.self, forKey: .pageTurn) {
+            pageTurn = turn
+        } else if value(.paginated, true) == false {
+            pageTurn = .scroll
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(theme, forKey: .theme)
+        try c.encode(font, forKey: .font)
+        try c.encode(textScale, forKey: .textScale)
+        try c.encode(lineHeight, forKey: .lineHeight)
+        try c.encode(margin, forKey: .margin)
+        try c.encode(justify, forKey: .justify)
+        try c.encode(hyphenate, forKey: .hyphenate)
+        try c.encode(bold, forKey: .bold)
+        try c.encodeIfPresent(letterSpacing, forKey: .letterSpacing)
+        try c.encodeIfPresent(wordSpacing, forKey: .wordSpacing)
+        try c.encodeIfPresent(paragraphSpacing, forKey: .paragraphSpacing)
+        try c.encodeIfPresent(paragraphIndent, forKey: .paragraphIndent)
+        try c.encode(pageTurn, forKey: .pageTurn)
+        // Still written, so an older version of the app reading this file keeps the mode.
+        try c.encode(paginated, forKey: .paginated)
+        try c.encode(keepScreenOn, forKey: .keepScreenOn)
+        try c.encode(highlightColor, forKey: .highlightColor)
+    }
 }
 
 // ---------------------------------------------------------------------- wire → records

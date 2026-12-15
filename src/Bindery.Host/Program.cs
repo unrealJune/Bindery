@@ -4,10 +4,12 @@ using Bindery.Host.Configuration;
 using Bindery.Host.Data;
 using Bindery.Host.Downloads;
 using Bindery.Host.Endpoints;
+using Bindery.Host.Highlights;
 using Bindery.Host.Library;
 using Bindery.Host.Notifications;
 using Bindery.Host.Opds;
 using Bindery.Host.Plugins;
+using Bindery.Host.Readwise;
 using Bindery.Host.Security;
 using Bindery.Host.Ui;
 using Microsoft.AspNetCore.DataProtection;
@@ -15,6 +17,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -81,6 +84,9 @@ builder.Services.AddSingleton<DownloadQueue>();
 builder.Services.AddScoped<CatalogService>();
 builder.Services.AddScoped<ClientShelf>();
 builder.Services.AddScoped<ReadProgressService>();
+builder.Services.AddSingleton<HighlightStore>();
+builder.Services.AddSingleton<HistoryStore>();
+builder.Services.AddScoped<HighlightService>();
 builder.Services.AddScoped<DownloadService>();
 builder.Services.AddScoped<UpdateHealth>();
 builder.Services.AddScoped<DownloadRunner>();
@@ -98,6 +104,19 @@ builder.Services.AddHostedService<UpdateScheduler>();
 builder.Services.AddScoped<CirculationAccountStore>();
 builder.Services.AddScoped<CirculationService>();
 builder.Services.AddHostedService<CirculationSyncWorker>();
+
+builder.Services.AddHttpClient(ReadwiseClient.ClientName, (services, http) =>
+    {
+        http.BaseAddress = new Uri(services.GetRequiredService<IOptions<BinderyOptions>>().Value.Readwise.BaseUrl.TrimEnd('/') + "/");
+        http.Timeout = TimeSpan.FromSeconds(30);
+        http.DefaultRequestHeaders.UserAgent.ParseAdd($"Bindery/{ThisAssembly.Version}");
+    })
+    // The token goes to Readwise and nowhere it might redirect to, and never into a log.
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+    .RedactLoggedHeaders(["Authorization"]);
+builder.Services.AddSingleton<ReadwiseClient>();
+builder.Services.AddScoped<ReadwiseService>();
+builder.Services.AddHostedService<ReadwiseWorker>();
 
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddSingleton<INotificationChannel, EmailChannel>();

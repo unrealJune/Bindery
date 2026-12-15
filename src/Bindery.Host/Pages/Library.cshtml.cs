@@ -39,7 +39,7 @@ public sealed class LibraryModel(CatalogService catalog, LibraryScanner scanner)
 
         TempData["Notice"] =
             $"Rescan complete: {report.Added} added, {report.Updated} updated, {report.Removed} removed, " +
-            $"{report.Skipped} skipped.";
+            $"{report.Skipped} skipped." + string.Concat(report.Problems.Take(3).Select(problem => " " + problem));
 
         return RedirectToPage();
     }

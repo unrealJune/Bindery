@@ -22,6 +22,10 @@ the web interface — so the same contract can carry a client on any other platf
 - **Remembers where you were, everywhere.** Positions are pushed when you pause and pulled
   when you sync; opening a book another device has read further offers to jump there.
   Positions KOReader pushed over OPDS are honoured too, as a percentage.
+- **Highlights and notes.** Select a passage and choose Highlight or Add note; tap one to
+  change its color (yellow, green, blue, pink, purple) or note, or delete it. They are
+  listed beside the contents, kept offline, and shared with the person's other devices. A
+  passage the author has since rewritten is still listed, marked as no longer in the book.
 - **Reads well.** Paginated or scrolling; themes including one that follows the system's
   dynamic colour; typeface, size, bold text, line, character, word and paragraph spacing,
   first-line indent, margins, justification and hyphenation, each with a way back to the
@@ -56,15 +60,21 @@ app/src/main/java/app/bindery/
   data/Api.kt          The wire types and HTTP client — a transcription of CLIENT-API.md
   data/Db.kt           Room: a book row (server's record + what this device knows), a position row
   data/Prefs.kt        Pairing, sync settings, reader settings; where files live
-  sync/SyncEngine.kt   The sync loop (CLIENT-API.md §5). One at a time, whoever asks
+  sync/SyncEngine.kt   The sync loop (CLIENT-API.md §6). One at a time, whoever asks
   sync/SyncWorker.kt   The same loop from WorkManager, and the notifications
   epub/Epub.kt         EPUB parsing: spine, contents, locators. No Android types; JVM-tested
+  epub/Passages.kt     Which chapter each highlight is in, by its words (CLIENT-API.md §5.2)
   ui/reader/           The reader: a WebView per chapter, paginated by reader.js
   ui/library, book, pair, settings
-app/src/main/assets/reader/   reader.css and reader.js, injected into every chapter
+app/src/main/assets/reader/   reader.css, reader.js and marks.js, injected into every chapter
 ```
 
 Things worth knowing before changing it:
+
+- **`marks.js` is shared.** It finds highlights on the page and draws them, and is the same
+  file as `clients/apple/Bindery/Resources/marks.js`. Change both; `node --test
+  clients/marks.test.mjs` covers it and fails if they differ. Drawing uses the CSS Custom
+  Highlight API, so a WebView older than 105 lists highlights without painting them.
 
 - **The reader is a sandbox.** Chapters are served from the zip under a made-up origin
   (`reader.bindery.invalid`). Every other request is refused, and a content-security policy

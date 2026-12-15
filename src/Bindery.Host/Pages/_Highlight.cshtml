@@ -1,0 +1,49 @@
+@model HighlightCard
+@{
+    var item = Model.Highlight;
+    var origin = Model.ShowBook ? null : (Guid?)item.BookId;
+}
+
+@* The passage and the note are whatever a book or a person said: always encoded, never Html.Raw. *@
+<article class="highlight highlight-@item.Color" id="highlight-@item.Id">
+    <blockquote>@item.Text</blockquote>
+    @if (item.Note is not null)
+    {
+        <p class="highlight-note">@item.Note</p>
+    }
+    <footer>
+        @if (Model.ShowBook)
+        {
+            <a asp-page="/Book" asp-route-id="@item.BookId" asp-fragment="highlights">@item.Book.Title</a>
+        }
+        @if (item.Chapter is not null)
+        {
+            <span>@item.Chapter</span>
+        }
+        <time datetime="@item.CreatedAt.ToString("O")">@item.CreatedAt.ToLocalTime().ToString("yyyy.MM.dd")</time>
+        <details class="highlight-edit">
+            <summary>Edit</summary>
+            <form method="post" asp-page="/Highlights" asp-page-handler="Edit">
+                <input type="hidden" name="highlight" value="@item.Id" />
+                <input type="hidden" name="book" value="@origin" />
+                <label for="note-@item.Id">Note</label>
+                <textarea id="note-@item.Id" class="control" name="note" rows="4" maxlength="@Bindery.Core.Highlights.MaxNote">@item.Note</textarea>
+                <fieldset class="highlight-colors">
+                    <legend>Color</legend>
+                    @foreach (var color in Bindery.Core.Highlights.colors.AsList())
+                    {
+                        var name = char.ToUpperInvariant(color[0]) + color[1..];
+                        <label class="highlight-color highlight-@color" title="@name">
+                            <input type="radio" name="color" value="@color" checked="@(color == item.Color)" />
+                            <span class="visually-hidden">@name</span>
+                        </label>
+                    }
+                </fieldset>
+                <div class="highlight-edit-actions">
+                    <button class="button button-primary" type="submit"><span>Save</span></button>
+                    <button class="text-action danger" type="submit" asp-page="/Highlights" asp-page-handler="Delete">Delete highlight</button>
+                </div>
+            </form>
+        </details>
+    </footer>
+</article>

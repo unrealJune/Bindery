@@ -127,6 +127,10 @@
                 every file filed with it is deleted from disk — the files are the shelf's only
                 copy, so there is nothing to restore from
                 afterwards@(book.SourceUrl.HasValue() ? " — though the source can be filed again from Intake." : ".")
+                @if (Model.Highlights.Count > 0)
+                {
+                    <text>Your @(Model.Highlights.Count == 1 ? "highlight is" : $"{Model.Highlights.Count} highlights are") kept, and come back if you add the same book again.</text>
+                }
             </p>
             <form method="post" asp-page-handler="Delete" asp-route-id="@book.Id">
                 <button class="button button-danger" type="submit">
@@ -137,6 +141,22 @@
         </details>
     </div>
 </div>
+
+@if (Model.Highlights.Count > 0)
+{
+    <section class="ledger-section" id="highlights">
+        <div class="section-heading compact">
+            <h2>Your highlights</h2>
+            <a class="text-action" asp-page="/Highlights">All highlights ›</a>
+        </div>
+        <div class="highlight-list">
+            @foreach (var highlight in Model.Highlights)
+            {
+                <partial name="_Highlight" model="new HighlightCard(highlight, ShowBook: false)" />
+            }
+        </div>
+    </section>
+}
 
 <section class="ledger-section">
     <div class="section-heading compact">

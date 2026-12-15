@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Bindery Client API
-  version: "1.1"
+  version: "1.2"
   description: >
     The contract between a Bindery server and a native reading app. The prose in
     CLIENT-API.md is normative; this file is the same contract in a form a code
@@ -140,6 +140,53 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /highlights:
+    get:
+      operationId: listHighlights
+      summary: The person's highlights, changed since a cursor, oldest change first
+      parameters:
+        - { in: query, name: since, schema: { type: string }, description: Opaque cursor from an earlier answer. }
+        - { in: query, name: size, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HighlightPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      operationId: writeHighlights
+      summary: Create, edit and delete highlights; newest modifiedAt wins
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 200
+                  items: { $ref: "#/components/schemas/HighlightWrite" }
+      responses:
+        "200":
+          description: One result per item, in order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/HighlightResult" }
+        "400":
+          description: Not a list of items, or too many of them
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
 components:
   securitySchemes:
     deviceToken:
@@ -175,7 +222,7 @@ components:
           type: object
           required: [version]
           properties:
-            version: { type: string, examples: ["1.1"] }
+            version: { type: string, examples: ["1.2"] }
         server:
           type: object
           required: [name, version]
@@ -293,3 +340,56 @@ components:
         readAt: { type: string, format: date-time }
         device: { $ref: "#/components/schemas/Device" }
         mine: { type: boolean }
+    HighlightColor:
+      type: string
+      enum: [yellow, green, blue, pink, purple]
+    Highlight:
+      type: object
+      required: [id, bookId, text, color, locator, createdAt, modifiedAt, deleted]
+      properties:
+        id: { type: string, format: uuid }
+        bookId: { type: string, format: uuid }
+        text: { type: string, description: Plain text. Empty in a tombstone. }
+        note: { type: [string, "null"], description: Plain text. }
+        color: { $ref: "#/components/schemas/HighlightColor" }
+        before: { type: [string, "null"], maxLength: 64 }
+        after: { type: [string, "null"], maxLength: 64 }
+        locator: { $ref: "#/components/schemas/Locator" }
+        chapter: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        modifiedAt: { type: string, format: date-time }
+        deleted: { type: boolean }
+    HighlightWrite:
+      type: object
+      description: A whole highlight, or a deletion, which needs only id and deleted.
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+        bookId: { type: string, format: uuid }
+        text: { type: string, minLength: 1, maxLength: 8191 }
+        note: { type: [string, "null"], maxLength: 8191 }
+        color: { $ref: "#/components/schemas/HighlightColor" }
+        before: { type: [string, "null"] }
+        after: { type: [string, "null"] }
+        locator: { $ref: "#/components/schemas/Locator" }
+        chapter: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        modifiedAt: { type: string, format: date-time, description: When the person made the change. Defaults to now. }
+        deleted: { type: boolean, default: false }
+    HighlightPage:
+      type: object
+      required: [items, cursor, more]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Highlight" }
+        cursor: { type: string, description: Opaque. Send it as `since` next time. }
+        more: { type: boolean }
+    HighlightResult:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [stored, superseded, not_found, invalid] }
+        highlight: { $ref: "#/components/schemas/Highlight" }
+        message: { type: string }

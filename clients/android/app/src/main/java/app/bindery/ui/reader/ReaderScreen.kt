@@ -2,6 +2,7 @@ package app.bindery.ui.reader
 
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -167,6 +168,8 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
     val place by model.place.collectAsStateWithLifecycle()
     val jump by model.jump.collectAsStateWithLifecycle()
     val offer by model.offer.collectAsStateWithLifecycle()
+    val highlights by model.highlights.collectAsStateWithLifecycle()
+    val editing by model.editing.collectAsStateWithLifecycle()
     val returnPoint by model.returnPoint.collectAsStateWithLifecycle()
     val search by model.search.collectAsStateWithLifecycle()
 
@@ -228,6 +231,17 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
                 override fun onTap() { chrome = !chrome }
                 override fun onInternalLink(spineIndex: Int, fragment: String?) = currentModel.jump(spineIndex, 0.0, fragment)
 
+                override fun onHighlight(id: String) = currentModel.edit(id)
+
+                override fun onSelection(spineIndex: Int, selection: Selection, withNote: Boolean) {
+                    // The contract's limit; cutting a passage short would quietly lose its end.
+                    if (selection.text.length > 8191) {
+                        Toast.makeText(context, "That's too much to highlight at once.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        currentModel.highlight(spineIndex, selection, withNote)
+                    }
+                }
+
                 override fun onExternalLink(url: String) {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 }
@@ -236,6 +250,9 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
     }
 
     DisposableEffect(controller) { onDispose { controller.destroy() } }
+
+    // Before the jump below, so the first chapter loads with its highlights when they are known.
+    LaunchedEffect(controller, highlights) { controller.setMarks(marksByChapter(highlights)) }
 
     // Settings first, then the chapter: a chapter reads its settings as it loads.
     LaunchedEffect(controller, script, settings.textScale) {
@@ -247,9 +264,11 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
         controller.apply(script, settings.textScale, palette.background.toArgb())
         val find = target.find
         when {
-            target.spineIndex == controller.spineIndex && find != null -> controller.find(find)
-            target.spineIndex == controller.spineIndex && target.anchor == null -> controller.goTo(target.progression)
-            else -> controller.load(target.spineIndex, target.progression, target.anchor, find)
+            target.spineIndex != controller.spineIndex || target.anchor != null ->
+                controller.load(target.spineIndex, target.progression, target.anchor, target.highlight, find)
+            find != null -> controller.find(find)
+            target.highlight != null -> controller.mark(target.highlight, target.progression)
+            else -> controller.goTo(target.progression)
         }
     }
 
@@ -336,7 +355,16 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
 
     if (showContents) {
         Contents(
-            epub, place.spineIndex, search, onSearch = model::search, onDismiss = { showContents = false },
+            epub, place.spineIndex, search, highlights, onSearch = model::search, onDismiss = { showContents = false },
+            onHighlight = { highlight ->
+                showContents = false
+                if (highlight.spineIndex == null) {
+                    model.edit(highlight.row.id)
+                } else {
+                    chrome = false
+                    model.show(highlight)
+                }
+            },
             onHit = { hit ->
                 showContents = false
                 chrome = false
@@ -346,6 +374,19 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
             showContents = false
             chrome = false
             model.jump(entry.spineIndex, 0.0, entry.fragment)
+        }
+    }
+
+    highlights.firstOrNull { it.row.id == editing }?.let { open ->
+        ModalBottomSheet(onDismissRequest = { model.edit(null) }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            HighlightEditor(
+                open.row,
+                onChange = { color, note ->
+                    if (color != open.row.color) model.chooseColor(color)
+                    model.change(open.row.id, color, note)
+                },
+                onDelete = { model.delete(open.row.id) },
+            )
         }
     }
 
@@ -433,8 +474,10 @@ private fun Contents(
     epub: Epub,
     spineIndex: Int,
     search: SearchState,
+    highlights: List<PlacedHighlight>,
     onSearch: (String) -> Unit,
     onDismiss: () -> Unit,
+    onHighlight: (PlacedHighlight) -> Unit,
     onHit: (SearchHit) -> Unit,
     onPick: (TocEntry) -> Unit,
 ) {
@@ -443,6 +486,7 @@ private fun Contents(
     val open = remember(epub) { mutableStateListOf<Int>().apply { addAll(epub.tocAncestors(current)) } }
     val rows = remember(tree, open.toList()) { flatten(tree, open.toSet()) }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (rows.indexOfFirst { it.node.index == current } - 2).coerceAtLeast(0))
+    var marked by rememberSaveable { mutableStateOf(false) }
     val searching = search.query.trim().length >= 2
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -463,6 +507,16 @@ private fun Contents(
 
         if (searching) {
             SearchResults(epub, search, onHit)
+            return@ModalBottomSheet
+        }
+
+        ConnectedChoice(
+            listOf(false to "Contents", true to "Highlights"), marked, { marked = it },
+            Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+        )
+
+        if (marked) {
+            HighlightList(highlights, onHighlight)
             return@ModalBottomSheet
         }
 

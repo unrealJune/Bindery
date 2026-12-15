@@ -3,10 +3,11 @@ Bindery for KOReader.
 
 Pairs this device with a Bindery server (docs/CLIENT-API.md), keeps a folder of the
 person's shelf in step with it — new books arrive, updated books are replaced, books
-taken off the shelf go — and carries the reading position between devices.
+taken off the shelf go — and carries the reading position, highlights and notes between
+devices.
 
 It never forces Wi-Fi on. Syncing happens when the device is online anyway and when
-asked for; a position that could not be sent waits for the next time it can.
+asked for; what could not be sent waits for the next time it can.
 ]]
 
 local ConfirmBox = require("ui/widget/confirmbox")
@@ -27,7 +28,9 @@ local util = require("util")
 local T = require("ffi/util").template
 local _ = require("gettext")
 
+local Annotator = require("annotator")
 local Api = require("binderyapi")
+local Highlights = require("highlights")
 local Locator = require("locator")
 local Policy = require("policy")
 local Shelf = require("shelf")
@@ -40,6 +43,7 @@ local Bindery = WidgetContainer:extend{
 
 -- Shared by the file browser's instance and the reader's: one sync at a time, one store.
 local store
+local marks -- the person's highlights, in a file of their own: there can be thousands
 local syncing = false
 local last_check = 0
 local offered_pairing = false
@@ -58,6 +62,13 @@ local function settings()
         store = LuaSettings:open(Bindery.settings_file)
     end
     return store
+end
+
+local function marked()
+    if not marks then
+        marks = LuaSettings:open(DataStorage:getSettingsDir() .. "/bindery-highlights.lua")
+    end
+    return marks
 end
 
 local telemetry
@@ -197,6 +208,8 @@ function Bindery:unpair(remove_books)
         store_:delSetting(key)
     end
     store_:flush()
+    for _, key in ipairs{ "items", "cursor" } do marked():delSetting(key) end
+    marked():flush()
     elsewhere, recent_elsewhere = nil, nil
     self:refreshBrowser()
 end
@@ -459,6 +472,7 @@ function Bindery:afterSync(api, ok)
     end
 
     if ok then
+        self:syncHighlights(api)
         self:refreshElsewhere(api)
         self:uploadTelemetry()
     end
@@ -652,7 +666,7 @@ function Bindery:autoSync(reason)
         wifi_on = NetworkMgr:isWifiOn() and true or false,
         battery = power:getCapacity(),
         charging = power:isCharging() and true or false,
-        pending = type(pending) == "table" and next(pending) ~= nil,
+        pending = (type(pending) == "table" and next(pending) ~= nil) or Highlights.waiting(self:highlights()),
         last_success = store_:readSetting("last_sync"),
         last_attempt = store_:readSetting("auto_attempt"),
         failures = store_:readSetting("auto_failures") or 0,
@@ -795,6 +809,7 @@ function Bindery:pull(interactive)
     -- reading is newest by when it happened, so if another device has read further since,
     -- that is what comes back below — and if not, this device's own place does.
     self:sendPending(api)
+    self:syncHighlights(api)
 
     local remote, why = api:position(id)
     if remote == nil then
@@ -818,6 +833,193 @@ function Bindery:pull(interactive)
 
     local device = remote.device and remote.device.name
     note(device and T(_("Moved to where you were on %1"), device) or _("Moved to where you left off"))
+end
+
+-- ------------------------------------------------------------ highlights and notes
+
+local HIGHLIGHTS_AT_ONCE = 200 -- the API's limit on one request
+
+function Bindery:highlights()
+    local items = marked():readSetting("items")
+    if type(items) ~= "table" then
+        items = {}
+        marked():saveSetting("items", items)
+    end
+    return items
+end
+
+--- What is known about the highlights of the open book, kept in its own settings file so
+-- that it is never separated from the annotations it describes.
+function Bindery:bookMarks()
+    local state = self.ui.doc_settings:readSetting("bindery_highlights")
+    if type(state) ~= "table" then state = {} end
+    state.links = state.links or {}
+    state.missing = state.missing or {}
+    self.ui.doc_settings:saveSetting("bindery_highlights", state)
+    return state
+end
+
+local function uuid()
+    local bytes
+    local source = io.open("/dev/urandom", "rb")
+    if source then
+        bytes = source:read(16)
+        source:close()
+    end
+    if not bytes or #bytes < 16 then
+        bytes = ""
+        for _ = 1, 16 do bytes = bytes .. string.char(math.random(0, 255)) end
+    end
+    local b = { bytes:byte(1, 16) }
+    b[7] = b[7] % 16 + 64
+    b[9] = b[9] % 64 + 128
+    return string.format("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", unpack(b))
+end
+
+--- Takes what was highlighted, edited or deleted in the open book since the last look.
+function Bindery:collectHighlights()
+    local id = self:pairing() and self:openBook()
+    local annotator = id and Annotator.new(self.ui)
+    if not annotator then return end
+    local changed = Highlights.collect(id, annotator:list(), self:bookMarks().links, self:highlights(), {
+        now = os.time(),
+        uuid = uuid,
+        describe = function(annotation) return annotator:describe(annotation) end,
+    })
+    if changed then marked():flush() end
+    return changed
+end
+
+--- Makes the open book show the highlights made on other devices.
+function Bindery:showHighlights()
+    if self.showing then return end
+    local id = self:pairing() and self:openBook()
+    local annotator = id and Annotator.new(self.ui)
+    if not annotator then return end
+
+    -- What was done here first: it may be newer than what is about to be shown.
+    self:collectHighlights()
+
+    local document = self.ui.document
+    local items, state = self:highlights(), self:bookMarks()
+    local links = state.links
+
+    local function quietly(change, ...)
+        self.applying = true
+        local ok, result = pcall(change, annotator, ...)
+        self.applying = false
+        if not ok then logger.warn("Bindery: could not change a highlight", result) end
+        return ok and result or nil
+    end
+    local function link(item, annotation)
+        links[item.id] = {
+            at = annotation.datetime, text = annotation.text, note = item.note, color = Highlights.toBindery(annotation.color),
+            modified = Highlights.instant(item.modifiedAt), known = not item.dirty or nil,
+        }
+    end
+
+    -- A new version of the file moves everything: each highlight is checked against the
+    -- words it should cover, and looked for again if it no longer does.
+    local held = self:books()[id]
+    if state.file ~= held.sha256 then
+        if state.file then
+            for mark, annotation in pairs(Highlights.claim(annotator:list(), links)) do
+                local item = items[mark]
+                if item and not item.deleted and not annotator:holds(annotation, item.text) then
+                    quietly(annotator.remove, annotation)
+                    links[mark] = nil
+                end
+            end
+        end
+        state.file, state.missing = held.sha256, {}
+    end
+
+    local plan = Highlights.plan(id, annotator:list(), links, items, state.missing)
+    for _, gone in ipairs(plan.remove) do
+        quietly(annotator.remove, gone.annotation)
+        links[gone.id] = nil
+    end
+    for _, change in ipairs(plan.update) do
+        quietly(annotator.update, change.annotation, change.item)
+        link(change.item, change.annotation)
+    end
+    Highlights.forget(id, links, items)
+    if #plan.remove + #plan.update > 0 then annotator:redraw() end
+    if #plan.add == 0 then return end
+
+    -- One passage per turn of the event loop: each is a search through the book.
+    self.showing = true
+    local index, drawn = 0, 0
+    local function step()
+        index = index + 1
+        local item = plan.add[index]
+        if not item or self.ui.document ~= document or not self.ui.annotation then
+            self.showing = nil
+            if drawn > 0 and self.ui.document == document then annotator:redraw() end
+            return
+        end
+        if items[item.id] == item and not item.deleted and not links[item.id] then
+            local annotation = quietly(annotator.add, item)
+            if annotation then
+                link(item, annotation)
+                drawn = drawn + 1
+            else
+                -- The author changed it. It stays in Bindery; this file has nowhere to show it.
+                state.missing[item.id] = true
+            end
+        end
+        UIManager:nextTick(step)
+    end
+    UIManager:nextTick(step)
+end
+
+--- Sends what is waiting, then takes in what changed. Quiet: it rides along with requests
+-- that report their own problems, and a server without highlights just says 404.
+function Bindery:syncHighlights(api)
+    self:collectHighlights()
+    local items = self:highlights()
+    local store_ = marked()
+
+    local refused = {}
+    while true do
+        local batch = Highlights.outgoing(items, HIGHLIGHTS_AT_ONCE, refused)
+        if #batch == 0 then break end
+        local results = api:sendHighlights(batch)
+        if not results or #results == 0 then break end
+        Highlights.settle(items, results, refused)
+        if #batch < HIGHLIGHTS_AT_ONCE then break end
+    end
+
+    while true do
+        local page = api:highlights(store_:readSetting("cursor"))
+        if not page or not page.cursor then break end
+        Highlights.receive(items, page.items)
+        store_:saveSetting("cursor", page.cursor)
+        if not page.more then break end
+    end
+    store_:flush()
+    self:showHighlights()
+end
+
+--- A highlight was made, edited or deleted: send it soon, if that costs no connection.
+function Bindery:onAnnotationsModified()
+    if self.applying or not self:openBook() then return end
+    if not self.send_highlights then
+        self.send_highlights = function()
+            if not self.ui.document then return end
+            self:collectHighlights()
+            local api = self:api()
+            if api and NetworkMgr:isOnline() and not settings():isTrue("rejected") then self:syncHighlights(api) end
+        end
+    end
+    UIManager:unschedule(self.send_highlights)
+    UIManager:scheduleIn(5, self.send_highlights)
+end
+
+--- KOReader is about to write the book's settings, annotations among them: what is known
+-- about those goes in the same write.
+function Bindery:onSaveSettings()
+    if self.ui.document then self:collectHighlights() end
 end
 
 -- ------------------------------------------------------------ KOReader's side
@@ -900,7 +1102,10 @@ function Bindery:onReaderReady()
     if not self:openBook() then return end
     record("book_opened")
     -- After the reader has drawn its first page, so the jump is seen as one.
-    UIManager:scheduleIn(1, function() self:pull(false) end)
+    UIManager:scheduleIn(1, function()
+        self:showHighlights()
+        self:pull(false)
+    end)
 end
 
 function Bindery:onPageUpdate()
@@ -917,6 +1122,7 @@ function Bindery:onPageUpdate()
 end
 
 function Bindery:onCloseDocument()
+    if self.send_highlights then UIManager:unschedule(self.send_highlights) end
     if self:openBook() then self:push() end
     record("book_closed")
     -- Anything that arrived for the shelf while reading — including a new version of
@@ -962,7 +1168,11 @@ function Bindery:onNetworkConnected()
     record("wifi_connected")
     if self.ui.document then
         local api = self:api()
-        if api then self:sendPending(api); settings():flush() end
+        if api then
+            self:sendPending(api)
+            self:syncHighlights(api)
+            settings():flush()
+        end
     else
         self:syncIfDue()
     end

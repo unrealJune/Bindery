@@ -27,7 +27,7 @@ public struct DownloadBatch: Sendable, Equatable {
     public var fraction: Double
 }
 
-/// Keeps the device's copy of the shelf current: the loop of docs/CLIENT-API.md §5.
+/// Keeps the device's copy of the shelf current: the loop of docs/CLIENT-API.md §6.
 ///
 /// One sync runs at a time, whoever asked — a background refresh, the app coming to the
 /// front, or a pull on the library. Nothing here is needed to read: a book already on the
@@ -72,6 +72,7 @@ public final class SyncEngine {
         do {
             try await refreshShelf(api)
             try await syncPositions(api)
+            try await syncHighlights(api)
             try await fetchCovers(api)
             let outcome = try await fetchFiles(api, onlyBook: onlyBook)
             shelf.setLastSync(.now)
@@ -94,13 +95,25 @@ public final class SyncEngine {
         return SyncOutcome(failed: true)
     }
 
-    /// Pushes reading positions without touching the shelf; cheap enough for every pause.
-    public func pushPositions() async {
+    /// Pushes reading positions and highlights without touching the shelf; cheap enough for every pause.
+    public func pushReading() async {
+        await quietly { api in
+            try await self.push(api)
+            try await self.pushHighlights(api)
+        }
+    }
+
+    /// Highlights only, both ways: asked when a book opens, so it shows what was marked elsewhere.
+    public func refreshHighlights() async {
+        await quietly { try await self.syncHighlights($0) }
+    }
+
+    private func quietly(_ work: (BinderyAPI) async throws -> Void) async {
         await gate.enter()
         defer { gate.leave() }
         guard let api = shelf.api(session: session) else { return }
         do {
-            try await push(api)
+            try await work(api)
         } catch APIError.unauthorized {
             shelf.setRejected(true)
         } catch {
@@ -167,6 +180,33 @@ public final class SyncEngine {
             )
             try await api.putPosition(bookID: position.bookID, PositionWriteDTO(locator: locator, readAt: formatInstant(position.readAt)))
             shelf.markPushed(position.bookID, readAt: position.readAt)
+        }
+    }
+
+    // ------------------------------------------------------------------ highlights
+
+    private func syncHighlights(_ api: BinderyAPI) async throws {
+        do {
+            try await pushHighlights(api)
+            var more = true
+            while more {
+                let page = try await api.highlights(since: shelf.highlightCursor)
+                shelf.receive((page.items ?? []).map { $0.record() }, cursor: page.cursor)
+                more = page.more ?? false
+            }
+        } catch APIError.status(404) {
+            // A server older than highlights. They wait here until it is not.
+        }
+    }
+
+    private func pushHighlights(_ api: BinderyAPI) async throws {
+        let dirty = shelf.dirtyHighlights
+        for start in stride(from: 0, to: dirty.count, by: 100) {
+            let batch = dirty[start..<min(start + 100, dirty.count)]
+            let sent = Dictionary(batch.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for result in try await api.sendHighlights(batch.map(\.write)) {
+                if let record = sent[result.id.lowercased()] { shelf.settle(record, result) }
+            }
         }
     }
 

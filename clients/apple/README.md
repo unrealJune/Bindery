@@ -25,9 +25,17 @@ the [Android reader](../android/README.md) does.
 - **Reads offline.** Opening a book touches only the file on the device.
 - **Remembers where you were, everywhere.** Positions are pushed when you pause and pulled
   when you sync; opening a book another device has read further offers to jump there.
-- **Reads well.** Paginated or scrolling; light, sepia, dark and black themes; typeface,
-  size, line spacing, margins, justification; table of contents; a whole-book scrubber;
-  arrow keys, space and the scroll wheel on a Mac.
+- **Highlights and notes.** Select a passage and choose Highlight or Add Note; tap one to
+  change its color (yellow, green, blue, pink, purple) or note, or delete it. They are
+  listed beside the contents, kept offline, and shared with the person's other devices. A
+  passage the author has since rewritten is still listed, marked as no longer in the book.
+- **Reads well.** Pages that curl like paper on iPhone and iPad (UIKit's own curl, as Apple
+  Books has), slide, or scroll; light, sepia, dark and black themes; eleven typefaces
+  including the ones Books offers; size, bold text, line, character, word and paragraph
+  spacing, indent, margins, justification and hyphenation, each starting at the book's own;
+  a nested table of contents and a search of the whole book; a quiet progress line that
+  grows into a scrubber when held, and a back button after any jump; arrow keys, space and
+  the scroll wheel on a Mac.
 
 It reads EPUB 2 and 3, and nothing else, on purpose.
 
@@ -62,11 +70,13 @@ in its environment.
 BinderyKit/                 A Swift package with no UI in it; `swift test` covers it
   Wire.swift, BinderyAPI.swift   The wire types and HTTP client — a transcription of CLIENT-API.md
   Records.swift, Shelf.swift     What this device knows: books, positions, settings; one JSON file
-  SyncEngine.swift               The sync loop (CLIENT-API.md §5). One at a time, whoever asks
+  SyncEngine.swift               The sync loop (CLIENT-API.md §6). One at a time, whoever asks
+  Highlights.swift               Highlights, and which chapter each is in by its words (§5.2)
   Zip.swift, XMLTree.swift, Epub.swift   EPUB parsing: spine, contents, locators
   Vault.swift                    The token (Keychain) and where files live
   Handoff.swift                  bindery://pair and bindery://position links
 Bindery/                    The app
+  Resources/marks.js             Finds and draws highlights; the same file as the Android app's
   AppModel.swift                 What the screens share: shelf, sync, pairing, what is open
   Views/                         Reading Now, Library, Search, book page, pairing, settings
   Reader/                        The reader: a WKWebView per chapter, paginated by reader.js

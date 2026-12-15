@@ -26,8 +26,15 @@
   // the reader moves.
   var target = init.progression;
   var anchor = init.anchor || null;
+  // Or a highlight, by id: kept in view across layout changes the way an anchor is.
+  var markAnchor = init.mark || null;
   var ready = false;
   var lastDrag = 0;
+  // Highlights are painted on both sheets (below), the one being read first.
+  var marks = window.BinderyMarks.attach(function () {
+    if (!sheets.length) return [];
+    return (sheets.length > 1 ? [sheets[top], sheets[1 - top]] : [sheets[0]]).map(flowOf);
+  });
 
   function applySettings(next) {
     settings = next;
@@ -36,6 +43,12 @@
     root.classList.toggle('b-font', !!next.font);
     root.classList.toggle('b-lh', next.lineHeight > 0);
     root.classList.toggle('b-justify', !!next.justify);
+    root.classList.toggle('b-hyphens', !!next.hyphenate);
+    root.classList.toggle('b-bold', !!next.bold);
+    root.classList.toggle('b-letter', next.letterSpacing != null);
+    root.classList.toggle('b-word', next.wordSpacing != null);
+    root.classList.toggle('b-para', next.paragraphSpacing != null);
+    root.classList.toggle('b-indent', next.paragraphIndent != null);
 
     var style = root.style;
     style.setProperty('--b-bg', next.bg);
@@ -47,6 +60,10 @@
     style.setProperty('--b-bottom', next.bottom + 'px');
     style.setProperty('--b-font', next.font || 'inherit');
     style.setProperty('--b-lh', next.lineHeight > 0 ? String(next.lineHeight) : 'normal');
+    style.setProperty('--b-letter', (next.letterSpacing || 0) + 'em');
+    style.setProperty('--b-word', (next.wordSpacing || 0) + 'em');
+    style.setProperty('--b-para', (next.paragraphSpacing || 0) + 'em');
+    style.setProperty('--b-indent', (next.paragraphIndent || 0) + 'em');
     // iOS scales text here; on the Mac the app zooms the page instead and sends 100.
     style.setProperty('-webkit-text-size-adjust', (next.scale || 100) + '%', 'important');
     style.setProperty('text-size-adjust', (next.scale || 100) + '%', 'important');
@@ -86,6 +103,7 @@
     var copy = sheets[0].cloneNode(true);
     document.body.appendChild(copy);
     sheets.push(copy);
+    marks.draw();
   }
 
   function byId(id) {
@@ -182,9 +200,16 @@
     });
   }
 
-  function pageOfElement(element) {
-    var flow = element.closest('.b-flow');
-    var left = element.getBoundingClientRect().left - flow.getBoundingClientRect().left;
+  // What the reader asked to be at, if it is in this chapter: an element, or a highlight's
+  // range. Both can say where they are.
+  function anchored() {
+    return (markAnchor && marks.range(markAnchor)) || (anchor && byId(anchor)) || null;
+  }
+
+  function rectOf(place) { return place.getClientRects()[0] || place.getBoundingClientRect(); }
+
+  function pageOf(place) {
+    var left = rectOf(place).left - flowOf(sheets[top]).getBoundingClientRect().left;
     return Math.max(0, Math.floor((left + 1) / width));
   }
 
@@ -211,8 +236,8 @@
       pages = 1;
       page = 0;
       var range = Math.max(1, root.scrollHeight - window.innerHeight);
-      var element = anchor && byId(anchor);
-      window.scrollTo(0, element ? element.getBoundingClientRect().top + window.scrollY - settings.top : target * range);
+      var spot = anchored();
+      window.scrollTo(0, spot ? rectOf(spot).top + window.scrollY - settings.top : target * range);
       return;
     }
 
@@ -223,8 +248,8 @@
     width = window.innerWidth;
     pages = Math.max(1, Math.ceil((flowOf(sheets[top]).scrollWidth - 1) / width));
 
-    var anchored = anchor && byId(anchor);
-    page = anchored ? Math.min(pages - 1, pageOfElement(anchored)) : pageOfProgression(target);
+    var place = anchored();
+    page = place ? Math.min(pages - 1, pageOf(place)) : pageOfProgression(target);
     settle();
   }
 
@@ -240,6 +265,7 @@
     if (byReader) {
       target = now;
       anchor = null;
+      markAnchor = null;
     }
     host.progress(now, page, pages, !!byReader);
   }
@@ -259,7 +285,15 @@
     });
   }
 
+  // With the curl (iOS), the app draws the turn: the page only says which way, and is
+  // told where to be once the paper has landed (Bindery.turnTo).
+  function curling() { return !!(settings.paged && settings.curl); }
+
   function go(next, animated) {
+    if (curling() && animated && Math.abs(next - page) === 1) {
+      host.turn(next - page);
+      return;
+    }
     if (!settings.paged) {
       window.scrollBy({ top: (next > page ? 1 : -1) * (window.innerHeight - settings.top - settings.bottom - 24), behavior: 'smooth' });
       return;
@@ -324,7 +358,7 @@
   }, { passive: true });
 
   document.addEventListener('touchmove', function (event) {
-    if (!touch || !settings.paged) return;
+    if (!touch || !settings.paged || curling()) return;
     var dx = event.touches[0].clientX - touch.x;
     var dy = event.touches[0].clientY - touch.y;
 
@@ -365,6 +399,9 @@
     }
 
     if (selecting()) return;
+
+    var mark = marks.at(event.clientX, event.clientY);
+    if (mark) { host.mark(mark); return; }
 
     var x = event.clientX / window.innerWidth;
     if (settings.paged && x < 0.28) go(page - 1, true);
@@ -441,6 +478,7 @@
   function start() {
     chapterNav();
     wrap();
+    marks.set(init.marks);
     layout();
     ready = true;
     root.classList.add('b-ready');
@@ -454,6 +492,70 @@
 
   window.addEventListener('load', relayoutSoon);
 
+  // ------------------------------------------------------------ search
+
+  // The `occurrence`th match of `query` in the chapter's text, counted the way the app's
+  // search counts (BinderyKit ChapterText): case ignored, white space runs as one space.
+  // Selected, so it shows, and the page it is on becomes the reader's.
+  function find(query, occurrence, fallback) {
+    var sheet = sheets[top];
+    var walker = document.createTreeWalker(flowOf(sheet), NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        return node.parentElement && node.parentElement.closest('.b-chapter-nav, script, style')
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var text = '';
+    var map = [];     // for each character of `text`, its node and offset
+    var space = true;
+    for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+      var value = node.nodeValue;
+      for (var i = 0; i < value.length; i++) {
+        var c = value[i];
+        if (/\s/.test(c)) {
+          if (space) continue;
+          c = ' ';
+          space = true;
+        } else {
+          space = false;
+        }
+        text += c.toLowerCase();
+        map.push([node, i]);
+      }
+      // Blocks end words even when the markup has no space between them.
+      var block = node.parentElement && /^(P|DIV|LI|H[1-6]|BLOCKQUOTE|TR)$/.test(node.parentElement.tagName);
+      if (block && !space && node === node.parentElement.lastChild) { text += ' '; map.push([node, value.length]); space = true; }
+    }
+
+    var needle = query.trim().replace(/\s+/g, ' ').toLowerCase();
+    var at = -1;
+    for (var n = 0; n <= occurrence; n++) {
+      at = text.indexOf(needle, at + 1);
+      if (at < 0) break;
+    }
+    if (at < 0 || !needle) { target = fallback; anchor = null; markAnchor = null; layout(); report(true); return; }
+
+    var range = document.createRange();
+    var start = map[at];
+    var end = map[at + needle.length - 1];
+    range.setStart(start[0], start[1]);
+    range.setEnd(end[0], Math.min(end[0].nodeValue.length, end[1] + 1));
+
+    if (settings.paged) {
+      var rect = range.getBoundingClientRect();
+      var flow = flowOf(sheet).getBoundingClientRect();
+      page = Math.max(0, Math.min(pages - 1, Math.floor((rect.left - flow.left + 1) / width)));
+      settle();
+    } else {
+      var top0 = range.getBoundingClientRect().top + window.scrollY;
+      window.scrollTo(0, Math.max(0, top0 - window.innerHeight / 3));
+    }
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    report(true);
+  }
+
   window.Bindery = {
     apply: function (next) {
       applySettings(next);
@@ -462,18 +564,52 @@
     },
     drag: function (dx) { if (ready && settings.paged) dragTo(dx); },
     release: function (dx, fast) { if (ready && settings.paged) dragEnd(dx, fast); },
+    // Shows a page without moving the reader there, for the app to photograph, and says
+    // when it has been drawn. `turnTo` with the reader's own page puts things back.
+    peek: function (index, token) {
+      if (!ready || !settings.paged) return;
+      finishNow();
+      show(sheets[top], Math.max(0, Math.min(pages - 1, index)));
+      requestAnimationFrame(function () { requestAnimationFrame(function () { host.painted(token); }); });
+    },
+    // The curl has landed on a page: be there, and say so once it is drawn.
+    turnTo: function (index, token) {
+      if (!ready) return;
+      finishNow();
+      if (index < 0 || index >= pages) { host.edge(index < 0 ? -1 : 1); return; }
+      var moved = index !== page;
+      page = index;
+      settle();
+      if (moved) report(true);
+      if (token) requestAnimationFrame(function () { requestAnimationFrame(function () { host.painted(token); }); });
+    },
+    find: function (query, occurrence, fallback) { find(query, occurrence, fallback); },
     next: function () { go(page + 1, true); },
     previous: function () { go(page - 1, true); },
     goTo: function (value) {
       target = value;
       anchor = null;
+      markAnchor = null;
       layout();
       report(true);
     },
     anchor: function (id) {
       anchor = id;
+      markAnchor = null;
       layout();
       report(true);
-    }
+    },
+    // The highlights in this chapter: [{ id, text, before, after, progression, color, note }].
+    marks: function (next) { marks.set(next); },
+    // To the page a highlight starts on, or to `fallback` when it is not in the chapter.
+    mark: function (id, fallback) {
+      markAnchor = id;
+      anchor = null;
+      target = fallback;
+      layout();
+      report(true);
+    },
+    selection: function () { return marks.selection(); },
+    deselect: function () { window.getSelection().removeAllRanges(); }
   };
 })();

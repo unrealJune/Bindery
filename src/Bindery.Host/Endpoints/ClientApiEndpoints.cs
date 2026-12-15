@@ -20,7 +20,7 @@ namespace Bindery.Host.Endpoints;
 /// <remarks>
 /// Under the catalog policy, like OPDS, and for the same reason: the credential is one a
 /// device holds. Everything here reads the caller's own shelf or writes the caller's own
-/// reading position; nothing changes the library.
+/// reading positions and highlights; nothing changes the library.
 /// </remarks>
 public static class ClientApiEndpoints
 {
@@ -28,7 +28,7 @@ public static class ClientApiEndpoints
 
     public const string V1 = Prefix + "/v1";
 
-    public const string ApiVersion = "1.1";
+    public const string ApiVersion = "1.2";
 
     private const int MaxHrefLength = 400;
 
@@ -49,7 +49,7 @@ public static class ClientApiEndpoints
                 new ServerInfo(options.Value.CatalogTitle, ThisAssembly.Version),
                 new AccountInfo(person?.DisplayName),
                 new DeviceInfo(ReadProgressService.TokenIdOf(user), isToken ? user.Identity?.Name : null),
-                ["progress"],
+                ["progress", "highlights"],
                 TelemetryInfo.From(options.Value.ClientTelemetryOtlp)));
         });
 
@@ -141,6 +141,8 @@ public static class ClientApiEndpoints
             var latest = await progress.LatestAsync(owner, id, ct);
             return Results.Ok(PositionView.From(latest!, mine));
         });
+
+        api.MapHighlights();
 
         return builder;
     }

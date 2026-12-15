@@ -9,6 +9,14 @@ struct Place: Equatable {
     var pages = 1
 }
 
+/// Where the reader was before a jump — the scrubber, the contents, a link, a search —
+/// so the back button can take them there again.
+struct ReturnPoint: Equatable {
+    var spineIndex: Int
+    var progression: Double
+    var total: Double
+}
+
 /// One open book: its file, where the reader is in it, and when to save that.
 @Observable
 final class ReaderModel {
@@ -23,6 +31,22 @@ final class ReaderModel {
     /// False while a chapter is being laid out, so it never flashes its first page.
     private(set) var chapterShown = false
     var chromeShown = false
+    /// Set by a jump; the back button at the foot of the page returns here.
+    private(set) var returnPoint: ReturnPoint?
+
+    // Search, in the contents sheet.
+    var searchQuery = "" { didSet { if searchQuery != oldValue { searchSoon() } } }
+    private(set) var searchHits: [SearchHit] = []
+    private(set) var searching = false
+
+    /// This book's highlights, in reading order.
+    private(set) var highlights: [PlacedHighlight] = []
+    /// The highlight whose colour and note are open, by id.
+    var editing: String?
+    /// Said once, then cleared: why a highlight was not made.
+    var refusal: String?
+    /// The chapter each highlight was found in, by its id, so each is looked for once.
+    @ObservationIgnored private var places: [String: Int?] = [:]
 
     let web = ReaderWeb()
     let bookID: String
@@ -32,6 +56,21 @@ final class ReaderModel {
     @ObservationIgnored private var unsaved: PositionRecord?
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored var openExternal: (URL) -> Void = { _ in }
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    /// A search hit in a chapter that is still opening: found once it is laid out.
+    @ObservationIgnored private var pendingFind: (query: String, hit: SearchHit)?
+    /// Page turns since the last jump; after a few, the reader has stayed, and the way back goes.
+    @ObservationIgnored private var turnsSinceJump = 0
+    #if os(iOS)
+    /// The paper the pages curl on, made when the curl is first wanted.
+    @ObservationIgnored private var curlView: PageCurl?
+    var curl: PageCurl {
+        if let curlView { return curlView }
+        let made = PageCurl(web: web, reader: self)
+        curlView = made
+        return made
+    }
+    #endif
 
     init(bookID: String, app: AppModel) {
         self.bookID = bookID
@@ -40,9 +79,16 @@ final class ReaderModel {
         web.events.progress = { [weak self] in self?.onProgress($0, $1, $2, $3, $4) }
         web.events.edge = { [weak self] in self?.onEdge($0) }
         web.events.tap = { [weak self] in withAnimation(.smooth(duration: 0.25)) { self?.chromeShown.toggle() } }
-        web.events.internalLink = { [weak self] in self?.go($0, 0, anchor: $1) }
+        web.events.internalLink = { [weak self] in self?.jump($0, 0, anchor: $1) }
         web.events.externalLink = { [weak self] in self?.openExternal($0) }
-        web.events.ready = { [weak self] in withAnimation(.easeOut(duration: 0.18)) { self?.chapterShown = true } }
+        web.events.ready = { [weak self] in self?.onReady() }
+        web.events.highlight = { [weak self] in self?.editing = $0 }
+        web.events.selection = { [weak self] in self?.highlight($0, $1, withNote: $2) }
+        web.events.turn = { [weak self] direction in
+            #if os(iOS)
+            self?.curlView?.turn(direction)
+            #endif
+        }
     }
 
     func open() async {
@@ -69,8 +115,11 @@ final class ReaderModel {
         place = Place(spineIndex: start.0, progression: start.1)
         phase = .ready
 
+        await placeHighlights()
+
         // Asked after the book is on screen: reading never waits for the network.
         offer = await app.sync.newerElsewhere(bookID)
+        await app.sync.refreshHighlights()
     }
 
     /// Shows the first chapter. Called once the screen has told the web view how a page
@@ -98,8 +147,27 @@ final class ReaderModel {
     var canGoBack: Bool { place.spineIndex > 0 }
     var canGoForward: Bool { place.spineIndex < (epub?.spine.count ?? 1) - 1 }
 
+    private func onReady() {
+        withAnimation(.easeOut(duration: 0.18)) { chapterShown = true }
+        if let (query, hit) = pendingFind, hit.spineIndex == web.spineIndex {
+            pendingFind = nil
+            web.find(query, occurrence: hit.occurrence, fallback: hit.progression)
+        }
+        #if os(iOS)
+        curlView?.placeChanged()
+        #endif
+    }
+
     private func onProgress(_ spineIndex: Int, _ progression: Double, _ page: Int, _ pages: Int, _ byReader: Bool) {
+        let turned = byReader && !moved && page != place.page
         place = Place(spineIndex: spineIndex, progression: progression, page: page, pages: pages)
+        #if os(iOS)
+        curlView?.placeChanged()
+        #endif
+        if turned, returnPoint != nil {
+            turnsSinceJump += 1
+            if turnsSinceJump >= 3 { withAnimation(.smooth) { returnPoint = nil } }
+        }
 
         // A report that only says "the chapter finished laying out" is not reading, and
         // must not stamp the position as newer than the one another device holds.
@@ -110,6 +178,13 @@ final class ReaderModel {
     }
 
     private func onEdge(_ direction: Int) {
+        #if os(iOS)
+        // With the curl, even the last page of a chapter turns as paper.
+        if let curlView, app.shelf.readerSettings.pageTurn == .curl {
+            curlView.turn(direction)
+            return
+        }
+        #endif
         chapter(direction, landing: direction < 0 ? 1 : 0)
     }
 
@@ -123,7 +198,8 @@ final class ReaderModel {
 
     func go(_ spineIndex: Int, _ progression: Double, anchor: String?) {
         moved = true
-        if spineIndex == web.spineIndex {
+        // A chapter still opening can't be moved within: open it again at the new place.
+        if spineIndex == web.spineIndex, chapterShown {
             if let anchor { web.anchor(anchor) } else { web.goTo(progression) }
             return
         }
@@ -132,9 +208,79 @@ final class ReaderModel {
         web.load(spineIndex, progression: progression, anchor: anchor)
     }
 
+    /// A jump somewhere else in the book, which the back button can undo.
+    func jump(_ spineIndex: Int, _ progression: Double, anchor: String?) {
+        markReturn()
+        go(spineIndex, progression, anchor: anchor)
+    }
+
+    /// Remembers here as the place to come back to, unless a jump is already remembered:
+    /// the way back is to where the reader was reading, not to the last stop of a search.
+    private func markReturn() {
+        turnsSinceJump = 0
+        guard returnPoint == nil else { return }
+        withAnimation(.smooth) {
+            returnPoint = ReturnPoint(spineIndex: place.spineIndex, progression: place.progression, total: totalProgression)
+        }
+    }
+
+    func goBack() {
+        guard let point = returnPoint else { return }
+        withAnimation(.smooth) { returnPoint = nil }
+        go(point.spineIndex, point.progression, anchor: nil)
+    }
+
     /// To a fraction of the whole book — the scrubber.
     func seek(_ total: Double) {
         guard let (index, progression) = epub?.locate(total) else { return }
+        jump(index, progression, anchor: nil)
+    }
+
+    // ------------------------------------------------------------------ scrubbing, live
+
+    @ObservationIgnored private var scrubbingFrom: ReturnPoint?
+    @ObservationIgnored private var previewing: Task<Void, Never>?
+
+    /// The scrubber is held: the book will follow the finger from here.
+    func beginScrub() {
+        scrubbingFrom = ReturnPoint(spineIndex: place.spineIndex, progression: place.progression, total: totalProgression)
+    }
+
+    /// Shows the page at `total` while the finger is still down. Within the chapter on
+    /// screen that is instant; another chapter opens once the finger pauses on it, so
+    /// sweeping across the book doesn't open every chapter on the way.
+    func preview(_ total: Double) {
+        guard scrubbingFrom != nil, let (index, progression) = epub?.locate(total) else { return }
+        previewing?.cancel()
+        previewing = nil
+        if index == web.spineIndex, chapterShown {
+            go(index, progression, anchor: nil)
+            return
+        }
+        previewing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self, !Task.isCancelled else { return }
+            go(index, progression, anchor: nil)
+        }
+    }
+
+    /// The finger lifted (or the system took the touch) at `total`, or nil to put the book
+    /// back where it was.
+    func endScrub(at total: Double?) {
+        previewing?.cancel()
+        previewing = nil
+        guard let from = scrubbingFrom else { return }
+        scrubbingFrom = nil
+        guard let total, abs(total - from.total) > 0.0005, let (index, progression) = epub?.locate(total) else {
+            // Back to where it was: no jump happened.
+            if place.spineIndex != from.spineIndex || abs(place.progression - from.progression) > 0.0001 {
+                go(from.spineIndex, from.progression, anchor: nil)
+            }
+            return
+        }
+        // The way back is to where the scrub began, not where the preview last was.
+        turnsSinceJump = 0
+        if returnPoint == nil { withAnimation(.smooth) { returnPoint = from } }
         go(index, progression, anchor: nil)
     }
 
@@ -142,7 +288,105 @@ final class ReaderModel {
         guard let offered = offer, let epub else { return }
         offer = nil
         let (index, progression) = epub.resolve(offered)
-        go(index, progression, anchor: nil)
+        jump(index, progression, anchor: nil)
+    }
+
+    // ------------------------------------------------------------------ highlights
+
+    /// What the shelf holds for this book; a change to it is drawn by `placeHighlights`.
+    var held: [HighlightRecord] { app.shelf.highlights(in: bookID) }
+
+    /// Finds the chapter of each highlight that is new here, and draws them all.
+    func placeHighlights() async {
+        guard let epub else { return }
+        let unplaced = held.filter { places[$0.id] == nil }
+        if !unplaced.isEmpty {
+            let found = await Task.detached(priority: .userInitiated) { Passages.place(unplaced, in: epub) }.value
+            places.merge(found) { _, new in new }
+        }
+        // Read again: more may have changed while the chapters were searched. One that came
+        // meanwhile is placed by the change that brought it.
+        highlights = held.compactMap { record in places[record.id].map { PlacedHighlight(record: record, spineIndex: $0) } }
+            .sorted { ($0.spineIndex ?? $0.record.spineIndex, $0.record.progression) < ($1.spineIndex ?? $1.record.spineIndex, $1.record.progression) }
+        let redrawn = web.setMarks(highlights)
+        #if os(iOS)
+        if redrawn { curlView?.pagesChanged() }
+        #else
+        _ = redrawn
+        #endif
+    }
+
+    private func highlight(_ spineIndex: Int, _ selection: ReaderWeb.Selection, withNote: Bool) {
+        guard let epub, epub.spine.indices.contains(spineIndex) else { return }
+        // The contract's limit; cutting a passage short would quietly lose its end.
+        guard selection.text.utf16.count <= HighlightRecord.longestText else {
+            refusal = "That's too much to highlight at once."
+            return
+        }
+        let record = HighlightRecord(
+            bookID: bookID, text: selection.text, color: app.shelf.readerSettings.highlightColor.rawValue,
+            before: selection.before, after: selection.after, href: epub.spine[spineIndex].href, spineIndex: spineIndex,
+            progression: selection.progression, totalProgression: epub.totalProgression(spineIndex: spineIndex, progression: selection.progression),
+            chapter: epub.chapterTitle(at: spineIndex).map { String($0.prefix(300)) }
+        )
+        places[record.id] = .some(spineIndex)
+        app.shelf.add(record)
+        if withNote { editing = record.id }
+    }
+
+    func chooseColor(_ color: HighlightColor) { app.shelf.readerSettings.highlightColor = color }
+    func changeHighlight(_ id: String, color: String, note: String) { app.shelf.changeHighlight(id, color: color, note: note) }
+
+    func deleteHighlight(_ id: String) {
+        if editing == id { editing = nil }
+        app.shelf.deleteHighlight(id)
+    }
+
+    /// To a highlight's page, as a jump the back button can undo.
+    func show(_ highlight: PlacedHighlight) {
+        guard let index = highlight.spineIndex else { return }
+        markReturn()
+        moved = true
+        if index == web.spineIndex, chapterShown {
+            web.mark(highlight.id, fallback: highlight.record.progression)
+            return
+        }
+        chapterShown = false
+        place = Place(spineIndex: index, progression: highlight.record.progression)
+        web.load(index, progression: highlight.record.progression, mark: highlight.id)
+    }
+
+    // ------------------------------------------------------------------ search
+
+    private func searchSoon() {
+        searchTask?.cancel()
+        let query = searchQuery
+        guard let epub, query.trimmingCharacters(in: .whitespaces).count >= 2 else {
+            searchHits = []
+            searching = false
+            return
+        }
+        searching = true
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            let hits = await Task.detached(priority: .userInitiated) { epub.search(query) }.value
+            guard !Task.isCancelled, let self else { return }
+            searchHits = hits
+            searching = false
+        }
+    }
+
+    /// To a search hit, selected on its page.
+    func show(_ hit: SearchHit) {
+        markReturn()
+        moved = true
+        if hit.spineIndex == web.spineIndex, chapterShown {
+            web.find(searchQuery, occurrence: hit.occurrence, fallback: hit.progression)
+        } else {
+            pendingFind = (searchQuery, hit)
+            go(hit.spineIndex, hit.progression, anchor: nil)
+        }
     }
 
     func dismissOffer() { offer = nil }
@@ -177,10 +421,11 @@ final class ReaderModel {
         write()
         app.shelf.flush()
         let sync = app.sync
-        Task { await sync.pushPositions() }
+        Task { await sync.pushReading() }
     }
 
     func close() {
+        searchTask?.cancel()
         flush()
         web.close()
     }

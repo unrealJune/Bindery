@@ -7,6 +7,7 @@
 
 <header class="page-heading">
     <h1>Your shelf</h1>
+    <a class="button button-secondary" asp-page="/Highlights"><span>Highlights</span></a>
     @if (Model.CanScan)
     {
         <form method="post" asp-page-handler="Scan">

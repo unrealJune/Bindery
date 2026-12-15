@@ -139,6 +139,37 @@ html.b-lh body, html.b-lh p, html.b-lh li, html.b-lh blockquote, html.b-lh dd, h
 
 html.b-justify p {
   text-align: justify !important;
-  hyphens: auto;
-  -webkit-hyphens: auto;
 }
+
+html.b-hyphens p, html.b-hyphens li, html.b-hyphens blockquote {
+  hyphens: auto !important;
+  -webkit-hyphens: auto !important;
+}
+
+/* Bold Text, as Apple Books does it: every stroke thicker, so the book's own bold and
+   italic stay distinct instead of all becoming one weight. */
+html.b-bold body {
+  -webkit-text-stroke-width: 0.022em;
+  -webkit-text-stroke-color: currentColor;
+}
+
+html.b-letter body, html.b-letter body * { letter-spacing: var(--b-letter) !important; }
+html.b-word body, html.b-word body * { word-spacing: var(--b-word) !important; }
+
+html.b-para p {
+  margin-top: 0 !important;
+  margin-bottom: var(--b-para) !important;
+}
+
+html.b-indent p { text-indent: var(--b-indent) !important; }
+/* A paragraph after a heading or a break is not indented, as in a printed book. */
+html.b-indent :is(h1, h2, h3, h4, h5, h6, hr) + p { text-indent: 0 !important; }
+
+/* ---- highlights (marks.js): painted over the text, never part of it ---- */
+
+::highlight(b-yellow) { background-color: rgba(255, 208, 40, 0.42); }
+::highlight(b-green) { background-color: rgba(88, 200, 110, 0.38); }
+::highlight(b-blue) { background-color: rgba(80, 165, 255, 0.36); }
+::highlight(b-pink) { background-color: rgba(255, 105, 160, 0.36); }
+::highlight(b-purple) { background-color: rgba(165, 115, 250, 0.38); }
+::highlight(b-note) { text-decoration: underline; }

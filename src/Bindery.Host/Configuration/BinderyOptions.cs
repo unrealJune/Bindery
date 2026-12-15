@@ -49,6 +49,8 @@ public sealed class BinderyOptions
 
     public CirculationOptions Circulation { get; set; } = new();
 
+    public ReadwiseOptions Readwise { get; set; } = new();
+
     public NotificationOptions Notifications { get; set; } = new();
 
     public KeyProtectionOptions KeyProtection { get; set; } = new();
@@ -66,6 +68,29 @@ public sealed class KeyProtectionOptions
     public string? KeyPath { get; set; }
 
     public bool Enabled => !string.IsNullOrWhiteSpace(CertificatePath) || !string.IsNullOrWhiteSpace(KeyPath);
+}
+
+/// <summary>
+/// Copying people's highlights to their own Readwise accounts. Each person connects their
+/// own; nothing is sent for anyone who has not.
+/// </summary>
+public sealed class ReadwiseOptions
+{
+    /// <summary>Whether people may connect an account at all.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Whether connected accounts are kept up to date in the background.</summary>
+    public bool SyncEnabled { get; set; } = true;
+
+    public string BaseUrl { get; set; } = "https://readwise.io/";
+
+    public TimeSpan SweepInterval { get; set; } = TimeSpan.FromMinutes(1);
+
+    /// <summary>Highlights sent for one person before the next person's turn.</summary>
+    public int MaxPerSweep { get; set; } = 200;
+
+    /// <summary>Between requests. Readwise allows 240 a minute.</summary>
+    public TimeSpan RequestSpacing { get; set; } = TimeSpan.FromMilliseconds(600);
 }
 
 /// <summary>
