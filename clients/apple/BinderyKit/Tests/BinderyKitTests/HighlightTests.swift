@@ -50,10 +50,18 @@ extension SyncTests {
             await engine.pushReading()
             #expect(shelf.highlights["old"]?.text == "theirs" && shelf.highlights["gone"] == nil)
             // Kept, though the server has nowhere to put it.
-            #expect(shelf.highlights["lost"]?.text == "the last lamp" && shelf.dirtyHighlights.isEmpty)
+            #expect(shelf.highlights["lost"]?.text == "the last lamp")
+            #expect(shelf.dirtyHighlights.map(\.id) == ["lost"] && shelf.unsentHighlights == 1)
 
+            // Its book is back on the shelf.
+            StubServer.handler = { _, body in
+                sent.withLock { $0.append(String(decoding: body ?? Data(), as: UTF8.self)) }
+                return .init(body: Data(#"{"results":[{"id":"lost","status":"stored"}]}"#.utf8))
+            }
             await engine.pushReading()
-            #expect(sent.withLock { $0.count } == 1)
+            #expect(shelf.dirtyHighlights.isEmpty)
+            await engine.pushReading()
+            #expect(sent.withLock { $0.count } == 2)
         }
 
         @Test func aChangeMadeWhileSendingIsStillToBeSent() async {

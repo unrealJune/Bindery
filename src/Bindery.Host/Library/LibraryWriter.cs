@@ -61,6 +61,9 @@ public sealed class LibraryWriter(
     {
         var remaining = await shelves.RemoveAsync(bookId, owner, async book =>
         {
+            // What people wrote in it, before the files go. If that fails, so does this.
+            await highlights.KeepBookAsync(book.Id, cancellationToken);
+
             if (!string.IsNullOrEmpty(book.DirectoryPath))
             {
                 library.DeleteBook(book.DirectoryPath);
@@ -347,6 +350,8 @@ public sealed class LibraryWriter(
             var inspection = format == "epub" ? EpubReader.Inspect(stagedPath) : null;
             var sidecar = BuildSidecar(inspection?.Metadata, fileName, titleOverride, authorOverride) with
             {
+                // The same file again is the same book again, with what was marked in it.
+                Id = await highlights.FormerIdAsync([], null, [sha], cancellationToken) ?? Guid.NewGuid(),
                 Owners = [new SidecarOwner(owner, DateTimeOffset.UtcNow)]
             };
 
@@ -375,6 +380,11 @@ public sealed class LibraryWriter(
             var placed = sidecar with { Files = placement.Files, CoverPath = placement.CoverPath };
             var existing = await indexer.FindForAsync(placed.Id, placement.DirectoryPath, cancellationToken);
             var indexed = await indexer.IndexAsync(placed, placement.DirectoryPath, existing, cancellationToken);
+
+            if (indexed.WasNew)
+            {
+                await highlights.RestoreAsync(indexed.Book.Id, placement.DirectoryPath, cancellationToken);
+            }
 
             logger.LogInformation("uploaded {Title} filed as {Directory}", placed.Title, placement.DirectoryPath);
             return new ImportResult(indexed.Book.Id, placed.Title, false, null);

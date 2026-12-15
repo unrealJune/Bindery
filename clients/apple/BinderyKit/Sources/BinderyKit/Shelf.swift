@@ -77,7 +77,7 @@ public final class Shelf {
     public func pair(server: URL, token: String, session: SessionDTO) {
         // The same person pairing with the same server again keeps the highlights they made:
         // what they wrote while the old token was refused is nowhere but here.
-        if pairing?.serverURL != server.absoluteString || pairing?.accountName != session.account?.displayName { highlights = [:] }
+        if !isSamePairing(server: server, session: session) { highlights = [:] }
         highlightCursor = nil
         vault.write(token)
         books = []
@@ -204,6 +204,14 @@ public final class Shelf {
 
     public var dirtyHighlights: [HighlightRecord] { highlights.values.filter(\.dirty).sorted { $0.modifiedAt < $1.modifiedAt } }
 
+    /// How many are nowhere but here, for saying so before they are forgotten.
+    public var unsentHighlights: Int { highlights.values.count { $0.dirty && !$0.deleted } }
+
+    /// Whether pairing like this keeps the highlights here: the same person, the same server.
+    public func isSamePairing(server: URL, session: SessionDTO) -> Bool {
+        pairing?.serverURL == server.absoluteString && pairing?.accountName == session.account?.displayName
+    }
+
     public func add(_ highlight: HighlightRecord) {
         highlights[highlight.id] = highlight
         changed()
@@ -241,8 +249,12 @@ public final class Shelf {
             highlights[sent.id] = theirs.deleted ? nil : theirs
         } else if sent.deleted {
             highlights[sent.id] = nil
+        } else if result.status == "not_found" {
+            // Its book is not on the shelf, which may change; until then this is the only
+            // copy (CLIENT-API.md §5.4).
+            return
         } else {
-            // Stored, or refused for good: either way there is nothing left to send.
+            // Stored, or refused as it is: either way there is nothing left to send.
             highlights[sent.id]?.dirty = false
         }
         changed()

@@ -85,6 +85,7 @@ builder.Services.AddScoped<CatalogService>();
 builder.Services.AddScoped<ClientShelf>();
 builder.Services.AddScoped<ReadProgressService>();
 builder.Services.AddSingleton<HighlightStore>();
+builder.Services.AddSingleton<HistoryStore>();
 builder.Services.AddScoped<HighlightService>();
 builder.Services.AddScoped<DownloadService>();
 builder.Services.AddScoped<UpdateHealth>();

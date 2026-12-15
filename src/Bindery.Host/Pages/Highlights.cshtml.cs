@@ -37,7 +37,7 @@ public sealed class HighlightsModel(HighlightService highlights) : PageModel
     public async Task<IActionResult> OnPostDeleteAsync(Guid highlight, Guid? book, CancellationToken cancellationToken)
     {
         TempData["Notice"] = await highlights.DeleteAsync(Identity.SubjectOf(User), highlight, cancellationToken)
-            ? "Highlight deleted, here and on your devices when they next sync."
+            ? "Highlight deleted, here and on your devices when they next sync. You can bring it back from Deleted and earlier versions."
             : "That highlight is gone.";
         return Back(book);
     }

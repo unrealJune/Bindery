@@ -17,6 +17,7 @@ import app.bindery.data.SessionDto
 import app.bindery.epub.Passage
 import app.bindery.epub.Passages
 import app.bindery.sync.SyncEngine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -97,10 +98,16 @@ class HighlightTest {
         assertEquals("theirs", db.highlights().find("old")?.text)
         assertNull(db.highlights().find("gone"))
         assertEquals("kept, though the server has nowhere to put it", "the last lamp", db.highlights().find("lost")?.text)
+        assertEquals("and still to be sent", listOf("lost"), db.highlights().dirty().map { it.id })
+        assertEquals(1, db.highlights().observeUnsent().first())
+
+        // Its book is back on the shelf.
+        post = { answer("""{"results":[{"id":"lost","status":"stored"}]}""") }
+        sync.pushReading()
         assertTrue(db.highlights().dirty().isEmpty())
 
         sync.pushReading()
-        assertEquals(1, sent.size)
+        assertEquals(2, sent.size)
     }
 
     @Test fun `a change made while the last one was being sent is still to be sent`() = runBlocking {

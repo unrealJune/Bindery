@@ -179,6 +179,15 @@ merges that file back in. A highlight is anchored by its words rather than an of
 because a serial's file is replaced whenever it gains a chapter. Merging two books moves
 their highlights to the one that stays.
 
+**Nothing written is dropped.** Whatever a change would lose is first added to
+`bindery.history.jsonl` at the root of the library: the words an edit replaced, a deleted
+highlight, the losing side of a conflict, and, when a book leaves the library, everyone's
+highlights and every device's place in it. Their owner sees them at `/highlights/kept`, and
+can bring one back or erase it for good. A removed book filed again from the same source, or
+as the same file, gets its old id and everything kept for it, so devices see the book they
+knew. If the history cannot be written, the book is not removed. A rescan that finds no books
+at all removes nothing: that is what storage that is not mounted looks like.
+
 **Readwise** is a copy, not a source. A person pastes their own access token, which is
 sealed to them with Data Protection; `ReadwiseWorker` then sends what changed and carries
 edits and deletions across. Nothing is read back. What to do about each highlight and what

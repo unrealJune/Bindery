@@ -83,13 +83,19 @@ fun PairScreen(request: PairRequest?, canCancel: Boolean, onCancel: () -> Unit, 
                     // A different server means a different shelf: nothing carries over. The same
                     // person pairing with the same server again keeps the highlights they made.
                     val old = graph.prefs.pairingNow()
-                    graph.sync.unpair(
-                        keepHighlights = old?.serverUrl == address && old.accountName == session.account.displayName,
-                    )
-                    graph.prefs.pair(address, token.trim(), session)
-                    graph.scope.launch { graph.sync.sync() }
-                    onPaired()
-                    null
+                    val same = old?.serverUrl == address && old.accountName == session.account.displayName
+                    if (old != null && !same) graph.sync.pushReading()
+                    val unsent = if (old == null || same) 0 else graph.db.highlights().dirty().count { !it.deleted }
+
+                    if (unsent > 0) {
+                        "Some highlights have not reached ${old?.serverName} yet. Sync with it first, or unpair in Settings to leave them behind."
+                    } else {
+                        graph.sync.unpair(keepHighlights = same)
+                        graph.prefs.pair(address, token.trim(), session)
+                        graph.scope.launch { graph.sync.sync() }
+                        onPaired()
+                        null
+                    }
                 }
             } catch (e: UnauthorizedException) {
                 "The server didn't accept that token. Issue a new one under Readers and try again."

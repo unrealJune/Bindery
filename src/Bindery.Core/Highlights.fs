@@ -71,6 +71,11 @@ let tidy (passage: Passage) : Result<Passage, string> =
               After = present passage.After |> Option.map (keepStart ContextLength)
               Chapter = present passage.Chapter |> Option.map (fun title -> keepStart MaxChapter (title.Trim())) }
 
+/// Whether replacing one version of a highlight with another loses something its owner
+/// wrote or chose to mark. A new color, or a note where there was none, loses nothing.
+let losesWords (text: string) (note: string option) (nextText: string) (nextNote: string option) =
+    text <> nextText || (Option.isSome note && note <> nextNote)
+
 /// What to do with an incoming version of a highlight that is already stored.
 [<RequireQualifiedAccess>]
 type Verdict =

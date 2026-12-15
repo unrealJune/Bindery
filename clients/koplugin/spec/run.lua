@@ -321,6 +321,19 @@ do
     H.settle(items, { { id = "id-1", status = "stored" } })
     check("a deletion the server has is forgotten", items["id-1"] == nil)
 
+    -- a book that is not on the shelf: kept, and tried again next time
+    items = { r = { id = "r", bookId = "b", text = "refused", dirty = true, modifiedAt = H.iso(T0) } }
+    local refused = {}
+    H.settle(items, { { id = "r", status = "not_found" } }, refused)
+    check("what the server has no book for stays to be sent", items.r.dirty and #H.outgoing(items, 10) == 1)
+    check("but only once in a sync", #H.outgoing(items, 10, refused) == 0)
+
+    -- KOReader's own "reset settings" keeps the annotations and drops what links them
+    items = { z = { id = "z", bookId = "b", text = "kept", color = "yellow", locator = {}, modifiedAt = H.iso(T0) } }
+    links = {}
+    check("resetting a book's settings neither deletes nor doubles", not H.collect("b", { mark("kept", 0) }, links, items, options())
+        and links.z ~= nil and not items.z.deleted and not items.z.dirty)
+
     -- losing the book's settings file is not deleting
     items = { z = { id = "z", bookId = "b", text = "kept", color = "pink", locator = {}, modifiedAt = H.iso(T0) } }
     check("a lost settings file deletes nothing", not H.collect("b", {}, {}, items, options()) and #H.plan("b", {}, {}, items).add == 1)

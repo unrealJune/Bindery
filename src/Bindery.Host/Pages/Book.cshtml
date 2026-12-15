@@ -129,7 +129,7 @@
                 afterwards@(book.SourceUrl.HasValue() ? " — though the source can be filed again from Intake." : ".")
                 @if (Model.Highlights.Count > 0)
                 {
-                    <strong>Your @(Model.Highlights.Count == 1 ? "highlight goes" : $"{Model.Highlights.Count} highlights go") with it.</strong>
+                    <text>Your @(Model.Highlights.Count == 1 ? "highlight is" : $"{Model.Highlights.Count} highlights are") kept, and come back if you add the same book again.</text>
                 }
             </p>
             <form method="post" asp-page-handler="Delete" asp-route-id="@book.Id">

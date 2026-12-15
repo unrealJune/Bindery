@@ -980,12 +980,13 @@ function Bindery:syncHighlights(api)
     local items = self:highlights()
     local store_ = marked()
 
+    local refused = {}
     while true do
-        local batch = Highlights.outgoing(items, HIGHLIGHTS_AT_ONCE)
+        local batch = Highlights.outgoing(items, HIGHLIGHTS_AT_ONCE, refused)
         if #batch == 0 then break end
         local results = api:sendHighlights(batch)
         if not results or #results == 0 then break end
-        Highlights.settle(items, results)
+        Highlights.settle(items, results, refused)
         if #batch < HIGHLIGHTS_AT_ONCE then break end
     end
 

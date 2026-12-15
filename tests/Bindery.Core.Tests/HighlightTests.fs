@@ -62,3 +62,11 @@ let ``the newest change wins and a retry changes nothing`` () =
     Assert.Equal(Verdict.Superseded, decide at (at.AddSeconds -1.0) false)
     Assert.Equal(Verdict.AlreadyStored, decide at at true)
     Assert.Equal(Verdict.Superseded, decide at at false)
+
+[<Fact>]
+let ``only replaced words are a loss`` () =
+    Assert.False(losesWords "a" None "a" (Some "note"))
+    Assert.False(losesWords "a" (Some "note") "a" (Some "note"))
+    Assert.True(losesWords "a" (Some "note") "a" None)
+    Assert.True(losesWords "a" (Some "note") "a" (Some "other"))
+    Assert.True(losesWords "a" None "b" None)

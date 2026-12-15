@@ -300,7 +300,10 @@ class SyncEngine(
                         result.status == "superseded" && theirs != null ->
                             if (theirs.deleted) db.highlights().delete(row.id) else db.highlights().upsert(theirs.toRow())
                         row.deleted -> db.highlights().delete(row.id)
-                        // Stored, or refused for good: either way there is nothing left to send.
+                        // Its book is not on the shelf, which may change; until then this is
+                        // the only copy (CLIENT-API.md §5.4).
+                        result.status == "not_found" -> Unit
+                        // Stored, or refused as it is: either way there is nothing left to send.
                         else -> db.highlights().markSent(row.id, row.modifiedAt)
                     }
                 }

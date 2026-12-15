@@ -198,6 +198,10 @@ interface HighlightDao {
     @Query("SELECT * FROM highlights WHERE dirty = 1 ORDER BY modifiedAt")
     suspend fun dirty(): List<HighlightRow>
 
+    /** How many are nowhere but here, for saying so before they are forgotten. */
+    @Query("SELECT COUNT(*) FROM highlights WHERE dirty = 1 AND deleted = 0")
+    fun observeUnsent(): Flow<Int>
+
     @Upsert
     suspend fun upsert(row: HighlightRow)
 

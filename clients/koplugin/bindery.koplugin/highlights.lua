@@ -380,10 +380,11 @@ end
 -- ------------------------------------------------------------ the server's side
 
 --- Everything waiting to be sent, as the API takes it, at most `limit` at a time.
-function Highlights.outgoing(items, limit)
+-- @param refused ids the server has already refused in this sync
+function Highlights.outgoing(items, limit, refused)
     local out = {}
     for id, item in pairs(items) do
-        if item.dirty then
+        if item.dirty and not (refused and refused[id]) then
             if item.deleted then
                 out[#out + 1] = { id = id, deleted = true, modifiedAt = item.modifiedAt }
             else
@@ -399,8 +400,10 @@ function Highlights.outgoing(items, limit)
     return out
 end
 
---- Takes the server's word on what was sent (§5.4).
-function Highlights.settle(items, results)
+--- Takes the server's word on what was sent (§5.4). What it refuses because the book is not
+-- on the shelf is noted in `refused` and stays to be sent: the book may come back, and until
+-- then this is the only copy.
+function Highlights.settle(items, results, refused)
     for _, result in ipairs(results or {}) do
         local id = type(result.id) == "string" and result.id:lower()
         local item = id and items[id]
@@ -410,6 +413,8 @@ function Highlights.settle(items, results)
                 items[id] = result.highlight
             elseif item.deleted then
                 items[id] = nil
+            elseif result.status == "not_found" then
+                if refused then refused[id] = true end
             else
                 if result.status == "stored" and type(result.highlight) == "table" then
                     item.bookId = result.highlight.bookId or item.bookId

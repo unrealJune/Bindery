@@ -374,7 +374,7 @@ others:
 |---|---|---|
 | `stored` | Written, or already exactly so | mark it as sent |
 | `superseded` | The server's version is newer | replace its own with `highlight` |
-| `not_found` | The book is not on the shelf, or there is nothing here to delete | stop sending it |
+| `not_found` | The book is not on the shelf, or there is nothing here to delete | for a deletion, stop sending it; otherwise **keep it unsent** and send it again with a later sync |
 | `invalid` | `message` says why | stop sending it as it is |
 
 - **The newest `modifiedAt` wins**, for edits and deletions alike. `modifiedAt` is when the
@@ -383,6 +383,17 @@ others:
 - **Sending is idempotent.** A request that timed out can be sent again unchanged.
 - **The server's `bookId` stands.** When two books are merged their highlights move to the
   surviving book; an edit sent with the old `bookId` changes the highlight and not its book.
+- **Refused is not discarded.** A highlight answered `not_found` may exist nowhere but on the
+  device. The book can come back: one removed from the server and filed again from the same
+  source has the same `bookId` as before. A client must not mark such a highlight as sent,
+  and must not send it twice in one sync.
+- **A new highlight for a book that was merged into another** is stored on the surviving book
+  when the person holds it, and the answer's `highlight` says which.
+- **Nothing written is lost to a later change.** The server keeps the words an edit, a
+  deletion or a `superseded` answer replaced, for their owner to bring back on the web.
+  Bringing one back is an ordinary change, and devices hear of it as one (§5.3).
+- **Before forgetting a server** (unpairing, or pairing with another), a client sends what is
+  waiting, and says so if some highlights could not be sent.
 - Limits: `text` 1–8191 characters, `note` 8191, `before` and `after` 64 (longer is trimmed
   on the side away from the passage), `chapter` 300 (trimmed).
 - `400` for a body that is not a list of items, or has more than 200.

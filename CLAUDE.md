@@ -272,6 +272,10 @@ the strictest about it: a library card is a person's.
 - **Change highlights only through `HighlightService`.** It keeps the index and
   `bindery.highlights.json` in step; a row written past it is lost or undone by a rescan.
   Take `ShelfService`'s gate before its gate, never after.
+- **Nothing a person wrote is lost to a change.** `HighlightService` adds it to
+  `bindery.history.jsonl` first. Call `KeepBookAsync` before removing a book, and
+  `RestoreAsync` after filing one that was not there.
+- **A highlight refused with `not_found` stays unsent** in every client. It may exist nowhere else.
 - **Every highlight and Readwise query filters by owner**, like circulation.
 - **A highlight's words are its anchor** (`docs/CLIENT-API.md` §5.2). Never delete one
   because its passage could not be found.

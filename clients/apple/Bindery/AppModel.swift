@@ -207,6 +207,15 @@ final class AppModel {
             throw PairFailure.message("That server speaks a newer version of the Bindery API than this app. Update the app.")
         }
 
+        if let old = shelf.pairing, !shelf.isSamePairing(server: api.base, session: session) {
+            await sync.pushReading()
+            guard shelf.unsentHighlights == 0 else {
+                throw PairFailure.message(
+                    "Some highlights have not reached \(old.serverName) yet. Sync with it first, or unpair in Settings to leave them behind."
+                )
+            }
+        }
+
         shelf.pair(server: api.base, token: token, session: session)
         sync.clearError()
         showingPairing = false

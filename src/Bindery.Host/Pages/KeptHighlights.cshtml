@@ -1,0 +1,73 @@
+@page "/highlights/kept"
+@model KeptHighlightsModel
+@{
+    ViewData["Title"] = "Deleted and earlier versions";
+}
+
+<header class="page-heading">
+    <div>
+        <h1>Deleted and earlier versions</h1>
+        <p>Highlights you deleted, notes you changed, and what was in books that have been removed. Kept until you erase them.</p>
+    </div>
+    <a class="button button-secondary" asp-page="/Highlights"><span>Your highlights</span></a>
+</header>
+
+<section class="ledger-section">
+    @if (Model.Items.Count == 0)
+    {
+        <div class="empty-state empty-state-wide">
+            <strong>Nothing here.</strong>
+            <span>When you delete or change a highlight, what it said is kept here.</span>
+        </div>
+    }
+    else
+    {
+        <div class="highlight-list">
+            @foreach (var item in Model.Items)
+            {
+                @* As in _Highlight: the words are always encoded, never Html.Raw. *@
+                <article class="highlight highlight-@item.Highlight.Color">
+                    <blockquote>@item.Highlight.Text</blockquote>
+                    @if (item.Highlight.Note is not null)
+                    {
+                        <p class="highlight-note">@item.Highlight.Note</p>
+                    }
+                    <footer>
+                        <span>@item.Book.Title</span>
+                        <span>@KeptHighlightsModel.Reason(item.Because)</span>
+                        <time datetime="@item.At.ToString("O")">@item.At.ToLocalTime().ToString("yyyy.MM.dd")</time>
+                    </footer>
+                    <form class="highlight-edit-actions" method="post" asp-page-handler="BringBack">
+                        <input type="hidden" name="entry" value="@item.Entry" />
+                        <input type="hidden" name="highlight" value="@item.Highlight.Id" />
+                        <button class="button button-secondary" type="submit"><span>Bring back</span></button>
+                        <button class="text-action danger" type="submit" asp-page-handler="Erase">Erase for good</button>
+                    </form>
+                </article>
+            }
+        </div>
+
+        @if (Model.PageCount > 1)
+        {
+            <nav class="pager" aria-label="Kept highlight pages">
+                @if (Model.PageIndex > 0)
+                {
+                    <a class="text-action" asp-page="/KeptHighlights" asp-route-p="@(Model.PageIndex - 1)">‹ Newer</a>
+                }
+                <span class="pager-position">@(Model.PageIndex + 1) / @Model.PageCount</span>
+                @if (Model.PageIndex + 1 < Model.PageCount)
+                {
+                    <a class="text-action" asp-page="/KeptHighlights" asp-route-p="@(Model.PageIndex + 1)">Older ›</a>
+                }
+            </nav>
+        }
+
+        <details class="withdraw">
+            <summary>Erase everything here</summary>
+            <p>Every deleted highlight and earlier version listed here is erased for good. Your current highlights are not touched.</p>
+            <form method="post" asp-page-handler="EraseAll">
+                <button class="button button-danger" type="submit"><span>Erase all</span></button>
+            </form>
+        </details>
+    }
+</section>
