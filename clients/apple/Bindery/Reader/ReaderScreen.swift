@@ -280,7 +280,7 @@ private struct Appearance: Equatable {
             "selection": palette.selection,
             "margin": (Double(settings.margin) / zoom).rounded(),
             "top": (Double(top + 28) / zoom).rounded(), // room for the title line under the island
-            "bottom": (Double(max(bottom, 10) + 26) / zoom).rounded(),
+            "bottom": (Double(max(bottom, 10) + 54) / zoom).rounded(), // clear of the foot row and its buttons
         ], zoom: zoom, background: palette.backgroundColor, paged: settings.paginated)
     }
 }
