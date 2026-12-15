@@ -8,13 +8,20 @@ import SwiftUI
 /// scrubber across the page; slide to anywhere in the book and let go to go there. Showing
 /// the controls leaves it as it is.
 ///
-/// After any jump — the scrubber, the contents, a link, a search — a small glass back
-/// button waits in the corner to return to where you were reading. It leaves when it is
-/// used, or once you have read on a few pages from where you landed.
+/// After any jump — the scrubber, the contents, a link, a search — a "Back to 52%" link
+/// sits in the foot beside the page count, to return to where you were reading. It leaves
+/// when it is used, or once you have read on a few pages from where you landed.
+///
+/// Tapping the page brings the controls into the same row: close on the left, contents and
+/// text settings on the right, and the book's title over the page count. Nothing is drawn
+/// at the top of the page.
 struct ReaderFoot: View {
     @Bindable var reader: ReaderModel
     let palette: ReaderPalette
     let paged: Bool
+    var close: () -> Void = {}
+    var contents: () -> Void = {}
+    var text: () -> Void = {}
 
     /// Where the finger has the scrubber, while it does.
     @State private var scrub: Double?
@@ -26,19 +33,44 @@ struct ReaderFoot: View {
     /// Only a press and hold grows it; showing the controls leaves it as it is.
     private var expanded: Bool { held }
 
+    private var controls: Bool {
+        #if os(iOS)
+        reader.chromeShown && !held
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            backButton
+        ZStack {
+            if controls {
+                HStack(spacing: 10) {
+                    Button("Back to the Shelf", systemImage: "chevron.down", action: close)
+                        .modifier(GlassIcon())
+                    Spacer(minLength: 0)
+                    GlassEffectContainer(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button("Contents", systemImage: "list.bullet", action: contents)
+                                .modifier(GlassIcon())
+                            Button("Text and Theme", systemImage: "textformat.size", action: text)
+                                .modifier(GlassIcon())
+                        }
+                    }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.85)))
+            }
+
             // One view holds the press, so the gesture survives the foot growing under it.
             ZStack {
                 if expanded { scrubber } else { quiet }
             }
             .gesture(holdOrTap)
-            .frame(maxWidth: .infinity)
-            // The foot stays centred under the page whether or not the back button is there.
-            Color.clear.frame(width: reader.returnPoint == nil ? 0 : 44, height: 1)
+            // Clear of the buttons when they are there.
+            .padding(.leading, controls ? 52 : 0)
+            .padding(.trailing, controls ? 102 : 0)
         }
         .padding(.horizontal, 14)
+        .animation(.smooth(duration: 0.25), value: reader.chromeShown)
         .animation(.smooth(duration: 0.28), value: expanded)
         .animation(.smooth(duration: 0.28), value: reader.returnPoint)
         .sensoryFeedback(.impact(weight: .light), trigger: held) { _, now in now }
@@ -49,27 +81,56 @@ struct ReaderFoot: View {
 
     private var quiet: some View {
         VStack(spacing: 5) {
-            HStack(spacing: 6) {
-                if paged, reader.place.pages > 1 {
-                    Text("\(reader.place.page + 1) of \(reader.place.pages)")
-                    Text("·")
+            if controls {
+                HStack(spacing: 4) {
+                    Text(reader.title).fontWeight(.semibold).foregroundStyle(palette.textColor.opacity(0.85))
+                    if let chapter = reader.chapterTitle { Text("· \(chapter)") }
                 }
-                Text(percent(reader.totalProgression))
+                .font(.caption)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            }
+            HStack(spacing: 6) {
+                if let point = reader.returnPoint {
+                    // A link in the line, not a floating button: it belongs to the page.
+                    Button {
+                        reader.goBack()
+                    } label: {
+                        Label("Back to \(percent(point.total))", systemImage: "arrow.uturn.backward")
+                            .labelStyle(.titleAndIcon)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.linkColor)
+                            .padding(.vertical, 10)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.opacity)
+                    Text("·").accessibilityHidden(true)
+                }
+                HStack(spacing: 6) {
+                    if paged, reader.place.pages > 1 {
+                        Text("\(reader.place.page + 1) of \(reader.place.pages)")
+                        Text("·")
+                    }
+                    Text(percent(reader.totalProgression))
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Position in the book")
+                .accessibilityValue(percent(reader.totalProgression))
+                .accessibilityHint("Touch and hold, then slide, to move through the book.")
+                .accessibilityAdjustableAction(adjust)
             }
             .font(.caption2.monospacedDigit())
+            .lineLimit(1)
             Track(value: reader.totalProgression, color: palette.textColor)
                 .frame(width: 96, height: 2)
+                .accessibilityHidden(true)
         }
         .foregroundStyle(palette.textColor.opacity(0.42))
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 12)
         .padding(.top, 10)
-        .padding(.vertical, 8)
+        .padding(.bottom, 8)
         .contentShape(.rect)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Position in the book")
-        .accessibilityValue(percent(reader.totalProgression))
-        .accessibilityHint("Touch and hold, then slide, to move through the book.")
-        .accessibilityAdjustableAction(adjust)
     }
 
     /// A tap shows the controls, as a tap on the page does; a hold grows the scrubber.
@@ -178,26 +239,6 @@ struct ReaderFoot: View {
     private func adjust(_ direction: AccessibilityAdjustmentDirection) {
         let step = direction == .increment ? 0.02 : -0.02
         reader.seek(min(1, max(0, reader.totalProgression + step)))
-    }
-
-    // ------------------------------------------------------------------ the way back
-
-    @ViewBuilder
-    private var backButton: some View {
-        if let point = reader.returnPoint {
-            Button {
-                reader.goBack()
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityLabel("Back to \(percent(point.total))")
-            .transition(.scale(scale: 0.4).combined(with: .opacity))
-        }
     }
 
     private func percent(_ value: Double) -> String {

@@ -69,22 +69,24 @@ private struct ReaderContent: View {
                     .opacity(reader.chapterShown ? 0 : 1)
                     .allowsHitTesting(false)
 
-                chrome(TopLayout(insets.top))
+                chrome
 
-                ReaderFoot(reader: reader, palette: palette, paged: settings.paginated)
+                ReaderFoot(
+                    reader: reader, palette: palette, paged: settings.paginated,
+                    close: { dismiss() }, contents: { showingContents.toggle() }, text: { showingText.toggle() }
+                )
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, max(insets.bottom, 10) - 4)
                     .ignoresSafeArea(edges: .bottom)
             }
-            .onChange(of: Appearance(settings: settings, palette: palette, top: TopLayout(insets.top).textTop, bottom: insets.bottom), initial: true) { _, appearance in
+            .onChange(of: Appearance(settings: settings, palette: palette, top: insets.top, bottom: insets.bottom), initial: true) { _, appearance in
                 appearance.apply(to: reader.web)
                 reader.begin()
             }
         }
         .preferredColorScheme(settings.theme == .system ? nil : palette.scheme)
         #if os(iOS)
-        // The controls sit beside the Dynamic Island, where the status bar would be.
-        .statusBarHidden(true)
+        .statusBarHidden(!reader.chromeShown)
         .persistentSystemOverlays(reader.chromeShown ? .automatic : .hidden)
         .sheet(isPresented: $showingContents) {
             ContentsList(reader: reader) { showingContents = false }
@@ -130,65 +132,20 @@ private struct ReaderContent: View {
 
     // ------------------------------------------------------------------ controls
 
-    /// The controls, in the space above the text: they never cover the book.
-    private func chrome(_ layout: TopLayout) -> some View {
-        VStack(spacing: 10) {
-            #if os(iOS)
-            if reader.chromeShown { topBar(layout).transition(.move(edge: .top).combined(with: .opacity)) }
-            #endif
-
+    /// Only a banner comes down from the top now: the controls live in the foot of the page.
+    private var chrome: some View {
+        VStack {
             if let offered = reader.offer {
-                offerBanner(offered)
-                    .padding(.horizontal, 14)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                offerBanner(offered).transition(.move(edge: .top).combined(with: .opacity))
             }
-
             Spacer(minLength: 0)
         }
-        #if os(iOS)
-        .ignoresSafeArea(edges: .top)
-        #endif
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
         .animation(.smooth(duration: 0.3), value: reader.offer)
     }
 
-    #if os(iOS)
-    /// The buttons sit in the row the Dynamic Island is in, either side of it; the title is
-    /// one quiet line under it, in a margin the text leaves for it. Nothing covers the page.
-    private func topBar(_ layout: TopLayout) -> some View {
-        VStack(spacing: 0) {
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 10) {
-                    Button("Back to the Shelf", systemImage: "chevron.down") { dismiss() }
-                        .modifier(GlassIcon())
-                    Spacer(minLength: 0)
-                    Button("Contents", systemImage: "list.bullet") { showingContents = true }
-                        .modifier(GlassIcon())
-                    Button("Text and Theme", systemImage: "textformat.size") { showingText = true }
-                        .modifier(GlassIcon())
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, layout.barTop)
-
-            // A title, not a control: plain text, as a navigation bar draws its title.
-            // Glass is for things that can be pressed.
-            HStack(spacing: 5) {
-                Text(reader.title).fontWeight(.semibold)
-                if let chapter = reader.chapterTitle {
-                    Text("·")
-                    Text(chapter).foregroundStyle(.secondary)
-                }
-            }
-            .font(.caption)
-            .lineLimit(1)
-            .padding(.horizontal, 24)
-            .frame(height: TopLayout.titleHeight)
-            .padding(.top, layout.titleTop - layout.barTop - TopLayout.barHeight)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
-        }
-    }
-    #else
+    #if os(macOS)
     @ToolbarContentBuilder
     private var macToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
@@ -232,32 +189,7 @@ private struct ReaderContent: View {
 
 }
 
-/// Where the top controls go, and so where the text begins, from the top safe-area inset.
-/// The text always starts below them, shown or not, so showing them never covers a line.
-struct TopLayout {
-    static let barHeight: CGFloat = 44
-    static let titleHeight: CGFloat = 18
-    let barTop: CGFloat
-    let titleTop: CGFloat
-    let textTop: CGFloat
-
-    init(_ inset: CGFloat) {
-        #if os(iOS)
-        // Centred on the status-bar row, which on an iPhone with a Dynamic Island is the
-        // island's row: the buttons go either side of it.
-        barTop = max(6, inset / 2 - Self.barHeight / 2)
-        titleTop = max(barTop + Self.barHeight, inset) + 2
-        textTop = titleTop + Self.titleHeight + 10
-        #else
-        // A Mac window has its own toolbar; the page only clears the title bar.
-        barTop = 0
-        titleTop = 0
-        textTop = inset + 14
-        #endif
-    }
-}
-
-private struct GlassIcon: ViewModifier {
+struct GlassIcon: ViewModifier {
     func body(content: Content) -> some View {
         content
             .labelStyle(.iconOnly)
@@ -314,7 +246,7 @@ private struct Appearance: Equatable {
             "link": palette.link,
             "selection": palette.selection,
             "margin": (Double(settings.margin) / zoom).rounded(),
-            "top": (Double(top) / zoom).rounded(),
+            "top": (Double(top + 14) / zoom).rounded(),
             "bottom": (Double(max(bottom, 10) + 26) / zoom).rounded(),
         ], zoom: zoom, background: palette.backgroundColor, paged: settings.paginated)
     }

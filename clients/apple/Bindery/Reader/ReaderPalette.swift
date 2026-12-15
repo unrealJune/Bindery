@@ -26,6 +26,7 @@ struct ReaderPalette: Equatable {
 
     var backgroundColor: Color { Color(hex: background) }
     var textColor: Color { Color(hex: text) }
+    var linkColor: Color { Color(hex: link) }
     var scheme: ColorScheme { dark ? .dark : .light }
 }
 
