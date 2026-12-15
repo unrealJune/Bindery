@@ -32,7 +32,7 @@ interface ReaderEvents {
 /** Called by name from reader.js; every method arrives on a WebView thread. */
 class ReaderBridge(private val controller: ReaderController) {
     @JavascriptInterface fun initial(): String = controller.initial
-    @JavascriptInterface fun ready() = Unit
+    @JavascriptInterface fun ready() = controller.post { _ -> controller.runPendingFind() }
     @JavascriptInterface fun tap() = controller.post { it.onTap() }
     @JavascriptInterface fun edge(direction: Int) = controller.post { it.onEdge(direction) }
     @JavascriptInterface fun link(url: String) = controller.postLink(url)
@@ -82,9 +82,13 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         webViewClient = Client()
     }
 
-    fun load(index: Int, progression: Double, anchor: String? = null) {
+    /** A search match to select when the chapter loading now is ready. */
+    private var pendingFind: Find? = null
+
+    fun load(index: Int, progression: Double, anchor: String? = null, find: Find? = null) {
         val item = epub.spine.getOrNull(index) ?: return
         spineIndex = index
+        pendingFind = find
         initial = buildJsonObject {
             put("settings", settings)
             put("progression", progression.coerceIn(0.0, 1.0))
@@ -107,6 +111,15 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     fun previous() = js("window.Bindery && Bindery.previous()")
     fun goTo(progression: Double) = js("window.Bindery && Bindery.goTo(${progression.coerceIn(0.0, 1.0)})")
     fun anchor(id: String) = js("window.Bindery && Bindery.anchor(${JsonPrimitive(id)})")
+
+    fun find(find: Find) =
+        js("window.Bindery && Bindery.find(${JsonPrimitive(find.query)}, ${find.occurrence}, ${find.fallback.coerceIn(0.0, 1.0)})")
+
+    internal fun runPendingFind() {
+        val find = pendingFind ?: return
+        pendingFind = null
+        find(find)
+    }
 
     fun destroy() {
         destroyed = true

@@ -1,6 +1,11 @@
 package app.bindery
 
+import app.bindery.epub.ChapterText
 import app.bindery.epub.Epub
+import app.bindery.epub.search
+import app.bindery.epub.tocAncestors
+import app.bindery.epub.tocTree
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -146,5 +151,36 @@ class EpubTest {
     @Test(expected = IOException::class)
     fun `a zip that is not an epub is refused with a reason`() {
         Epub.open(epub(mapOf("hello.txt" to "hi")))
+    }
+
+    @Test fun `the contents nest as the book nests them`() {
+        Epub.open(epub3()).use { book ->
+            val tree = book.tocTree
+            assertEquals(listOf("One", "Two", "Three"), tree.map { it.entry.title })
+            assertEquals(listOf("Two, continued"), tree[1].children.map { it.entry.title })
+            assertTrue(tree[0].children.isEmpty())
+            assertEquals(listOf(1), book.tocAncestors(2))
+            assertEquals(emptyList<Int>(), book.tocAncestors(3))
+        }
+    }
+
+    @Test fun `chapter text has no markup and one space between words`() {
+        val text = ChapterText.plain(
+            "<html><head><title>no</title><style>p{}</style></head><body><h1>Title</h1><p>One two\n  three&amp;<script>x()</script></p><p>four</p></body></html>",
+        )
+        assertEquals("Title One two three& four", text)
+    }
+
+    @Test fun `search finds every match in reading order, case ignored`() = runTest {
+        Epub.open(epub3()).use { book ->
+            assertEquals(emptyList<Any>(), book.search("b"))
+            val hits = book.search("BBB", limit = 1000)
+            assertTrue(hits.all { it.spineIndex == 1 })
+            assertEquals(100, hits.size) // 300 b's; matches don't overlap
+            assertEquals(listOf(0, 1, 2), hits.take(3).map { it.occurrence })
+            val first = hits[0]
+            assertEquals("bbb", first.snippet.substring(first.match))
+            assertEquals(5, book.search("bbb", limit = 5).size)
+        }
     }
 }
