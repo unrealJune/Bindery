@@ -113,7 +113,10 @@
     }
 
     window.scrollTo(0, 0);
-    width = window.innerWidth;
+    // Measured, never window.innerWidth: that is a whole number, and a screen is often not
+    // (1080 pixels at 2.625 is 411.43). The columns are laid out at the real width, so the
+    // lost fraction adds up, page after page, until the page before shows at the edge.
+    width = document.body.getBoundingClientRect().width || window.innerWidth;
     var total = unshifted(function () { return root.scrollWidth; });
     pages = Math.max(1, Math.ceil((total - 1) / width));
 
