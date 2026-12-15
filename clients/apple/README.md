@@ -25,9 +25,13 @@ the [Android reader](../android/README.md) does.
 - **Reads offline.** Opening a book touches only the file on the device.
 - **Remembers where you were, everywhere.** Positions are pushed when you pause and pulled
   when you sync; opening a book another device has read further offers to jump there.
-- **Reads well.** Paginated or scrolling; light, sepia, dark and black themes; typeface,
-  size, line spacing, margins, justification; table of contents; a whole-book scrubber;
-  arrow keys, space and the scroll wheel on a Mac.
+- **Reads well.** Pages that curl like paper on iPhone and iPad (UIKit's own curl, as Apple
+  Books has), slide, or scroll; light, sepia, dark and black themes; eleven typefaces
+  including the ones Books offers; size, bold text, line, character, word and paragraph
+  spacing, indent, margins, justification and hyphenation, each starting at the book's own;
+  a nested table of contents and a search of the whole book; a quiet progress line that
+  grows into a scrubber when held, and a back button after any jump; arrow keys, space and
+  the scroll wheel on a Mac.
 
 It reads EPUB 2 and 3, and nothing else, on purpose.
 

@@ -101,4 +101,42 @@ import Testing
         #expect(PairRequest.parse(link) == PairRequest(server: "https://books.example.com", token: "abc123"))
         #expect(PairRequest.parse(URL(string: "bindery://pair?server=x")!) == nil)
     }
+
+    @Test func readsReaderSettingsSavedBeforeTheyGrew() throws {
+        let old = #"{"theme":"sepia","font":"serif","textScale":120,"lineHeight":1.6,"margin":32,"justify":true,"paginated":false,"keepScreenOn":false}"#
+        let settings = try JSONDecoder().decode(ReaderSettings.self, from: Data(old.utf8))
+        #expect(settings.theme == .sepia)
+        #expect(settings.font == .serif)
+        #expect(settings.textScale == 120)
+        #expect(settings.pageTurn == .scroll)
+        #expect(!settings.paginated)
+        #expect(settings.hyphenate)
+        #expect(settings.letterSpacing == nil)
+        #expect(settings.usesBookLayout == false)
+    }
+
+    @Test func readerSettingsSurviveValuesFromANewerVersion() throws {
+        let newer = #"{"theme":"sepia","font":"comicSans","pageTurn":"hologram","paginated":true,"bold":true}"#
+        let settings = try JSONDecoder().decode(ReaderSettings.self, from: Data(newer.utf8))
+        #expect(settings.theme == .sepia)
+        #expect(settings.font == .publisher)
+        #expect(settings.pageTurn == PageTurn.standard)
+        #expect(settings.bold)
+    }
+
+    @Test func readerSettingsRoundTrip() throws {
+        var settings = ReaderSettings()
+        settings.pageTurn = .slide
+        settings.letterSpacing = 0.02
+        settings.paragraphIndent = 0
+        let back = try JSONDecoder().decode(ReaderSettings.self, from: JSONEncoder().encode(settings))
+        #expect(back == settings)
+
+        settings.paginated = false
+        #expect(settings.pageTurn == .scroll)
+        settings.paginated = true
+        #expect(settings.pageTurn == PageTurn.standard)
+        settings.resetLayout()
+        #expect(settings.usesBookLayout)
+    }
 }

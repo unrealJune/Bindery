@@ -66,7 +66,16 @@ def epub(title, author, chapters):
                        f'<body><h1 id="top">Chapter {n}</h1>{body}{link}</body></html>')
             items += f'<item id="c{n}" href="ch{n:03}.xhtml" media-type="application/xhtml+xml"/>'
             refs += f'<itemref idref="c{n}"/>'
-            nav += f'<li><a href="ch{n:03}.xhtml">Chapter {n}</a></li>'
+            # Books longer than ten chapters come in parts, so the contents nest.
+            entry = f'<li><a href="ch{n:03}.xhtml">Chapter {n}</a></li>'
+            if chapters > 10:
+                if n % 5 == 1:
+                    nav += f'<li><a href="ch{n:03}.xhtml">Part {n // 5 + 1}</a><ol>'
+                nav += entry
+                if n % 5 == 0 or n == chapters:
+                    nav += '</ol></li>'
+            else:
+                nav += entry
         z.writestr("OEBPS/nav.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>'
                    f'<nav epub:type="toc"><ol>{nav}</ol></nav></body></html>')
         z.writestr("OEBPS/content.opf", '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0">'

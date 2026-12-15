@@ -24,6 +24,8 @@ final class ReaderWeb: NSObject {
         var externalLink: (URL) -> Void = { _ in }
         /// The chapter is laid out and placed; it can be shown.
         var ready: () -> Void = {}
+        /// With the curl, the page asked to turn by one (a tap at the edge, a key).
+        var turn: (Int) -> Void = { _ in }
     }
 
     let webView: WKWebView
@@ -34,6 +36,8 @@ final class ReaderWeb: NSObject {
     /// The settings the chapter on screen was loaded with, to catch a change made while it loaded.
     private var loadedSettings = ""
     private let bridge = Bridge()
+    private var painting: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var nextToken = 1
 
     private static let readerScript = resource("reader", "js")
     private static let readerStyles = resource("reader", "css")
@@ -91,6 +95,8 @@ final class ReaderWeb: NSObject {
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
         webView.configuration.userContentController.removeAllUserScripts()
         events = Events()
+        painting.values.forEach { $0.resume() }
+        painting = [:]
     }
 
     // ------------------------------------------------------------------ commands
@@ -116,6 +122,8 @@ final class ReaderWeb: NSObject {
             ready: function () { post({ t: 'ready' }); },
             tap: function () { post({ t: 'tap' }); },
             edge: function (d) { post({ t: 'edge', d: d }); },
+            turn: function (d) { post({ t: 'turn', d: d }); },
+            painted: function (k) { post({ t: 'painted', k: k }); },
             link: function (u) { post({ t: 'link', u: u }); },
             progress: function (p, page, pages, by) { post({ t: 'progress', p: p, page: page, pages: pages, by: by }); }
           };
@@ -152,6 +160,46 @@ final class ReaderWeb: NSObject {
         #endif
         run("window.Bindery && Bindery.apply(\(Self.json(settings)))")
     }
+
+    /// Shows a page of this chapter without moving the reader to it, and returns once it is
+    /// drawn — for photographing it. `turnTo(place)` puts it back.
+    func peek(_ page: Int) async {
+        await painted { "Bindery.peek(\(page), \($0))" }
+    }
+
+    /// The reader is on this page now; returns once it is drawn.
+    func turnTo(_ page: Int) async {
+        await painted { "Bindery.turnTo(\(page), \($0))" }
+    }
+
+    func find(_ query: String, occurrence: Int, fallback: Double) {
+        run("window.Bindery && Bindery.find(\(Self.literal(query)), \(occurrence), \(min(1, max(0, fallback))))")
+    }
+
+    /// Runs a command that answers with `painted(token)`, and waits for that — or for a
+    /// moment, if the page never answers (it is between chapters, say).
+    private func painted(_ command: (Int) -> String) async {
+        let token = nextToken
+        nextToken += 1
+        await withCheckedContinuation { continuation in
+            painting[token] = continuation
+            run("window.Bindery ? \(command(token)) : window.webkit.messageHandlers.bindery.postMessage({ t: 'painted', k: \(token) })")
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                self?.painting.removeValue(forKey: token)?.resume()
+            }
+        }
+    }
+
+    #if os(iOS)
+    /// What the web view shows right now.
+    func snapshot() async -> UIImage? {
+        try? await webView.takeSnapshot(configuration: nil)
+    }
+    #endif
+
+    /// Changes whenever a page would be laid out differently.
+    var layoutSignature: String { Self.json(settings) }
 
     func next() { run("window.Bindery && Bindery.next()") }
     func previous() { run("window.Bindery && Bindery.previous()") }
@@ -192,6 +240,8 @@ final class ReaderWeb: NSObject {
             events.ready()
         case "error": Logger(subsystem: "com.unrealjune.bindery", category: "reader").error("reader.js: \((body["m"] as? String) ?? "", privacy: .public)")
         case "tap": events.tap()
+        case "turn": events.turn((body["d"] as? Int) ?? 0)
+        case "painted": (body["k"] as? Int).flatMap { painting.removeValue(forKey: $0) }?.resume()
         case "edge": events.edge((body["d"] as? Int) ?? 0)
         case "link": (body["u"] as? String).flatMap(URL.init(string:)).map(link)
         case "progress":
@@ -285,7 +335,12 @@ final class ReaderWeb: NSObject {
 #if os(iOS)
 struct ReaderWebView: UIViewRepresentable {
     let web: ReaderWeb
-    func makeUIView(context: Context) -> WKWebView { web.webView }
+    func makeUIView(context: Context) -> WKWebView {
+        // The curl may have had it, hidden for a turn.
+        web.webView.removeFromSuperview()
+        web.webView.isHidden = false
+        return web.webView
+    }
     func updateUIView(_ view: WKWebView, context: Context) {}
 }
 #else
