@@ -92,7 +92,7 @@ final class AppModel {
             active = false
             shelf.flush()
             scheduleBackgroundRefresh()
-            Task { await sync.pushPositions() }
+            Task { await sync.pushReading() }
         default:
             break
         }
@@ -166,7 +166,7 @@ final class AppModel {
                 return
             }
             if shelf.adopt(handoff) {
-                Task { await sync.pushPositions() }
+                Task { await sync.pushReading() }
                 notice = "Picked up \(book.title) from \(handoff.from ?? "another device")."
                 if book.isDownloaded { read(book.id) } else { revealBook = book.id }
             } else {

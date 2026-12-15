@@ -43,8 +43,9 @@ public sealed class ClientApiTests(BinderyFixture fixture)
     {
         var session = await fixture.Client.GetFromJsonAsync<JsonElement>("/client/v1/");
 
-        Assert.Equal("1.1", session.GetProperty("api").GetProperty("version").GetString());
+        Assert.Equal("1.2", session.GetProperty("api").GetProperty("version").GetString());
         Assert.Contains("progress", session.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()));
+        Assert.Contains("highlights", session.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()));
         Assert.NotEqual(Guid.Empty, session.GetProperty("device").GetProperty("id").GetGuid());
         // No collector is configured here, so clients are told nothing about one.
         Assert.False(session.TryGetProperty("telemetry", out _));

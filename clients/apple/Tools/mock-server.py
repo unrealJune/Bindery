@@ -87,7 +87,7 @@ def epub(title, author, chapters):
 class Shelf:
     def __init__(self):
         now = datetime.now(timezone.utc)
-        self.books, self.positions = [], {}
+        self.books, self.positions, self.highlights, self.change = [], {}, {}, 0
         for n, (title, authors, series, tags, chapters, colour) in enumerate(BOOKS):
             book = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, title)), "title": title, "authors": authors, "series": series, "tags": tags,
                     "chapters": chapters, "cover": png(colour) if colour else None,
@@ -173,8 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             return None if parts[:2] == ["client", "v1"] else self.reply(404, {"error": "not_found", "message": "No such thing."})
         rest = parts[2:]
         if rest in ([], [""]):
-            return self.reply(200, {"api": {"version": "1.1"}, "server": {"name": "Mock Bindery", "version": "0.0"}, "account": {"displayName": "Robin"},
-                                    "device": {"id": "this", "name": "Simulator"}, "capabilities": ["progress"]})
+            return self.reply(200, {"api": {"version": "1.2"}, "server": {"name": "Mock Bindery", "version": "0.0"}, "account": {"displayName": "Robin"},
+                                    "device": {"id": "this", "name": "Simulator"}, "capabilities": ["progress", "highlights"]})
         if rest == ["library"]:
             revision = self.shelf.revision()
             if self.headers.get("If-None-Match") == f'"{revision}"':
@@ -186,6 +186,10 @@ class Handler(BaseHTTPRequestHandler):
             items = sorted(self.shelf.books, key=lambda b: b["title"])
             return self.reply(200, {"revision": self.shelf.revision(), "total": len(items), "page": page, "pageCount": max(1, -(-len(items) // size)),
                                     "items": [self.shelf.dto(b) for b in items[page * size:(page + 1) * size]]})
+        if rest == ["highlights"]:
+            since = dict(p.split("=") for p in query.split("&") if "=" in p).get("since")
+            items = sorted((h for h in self.shelf.highlights.values() if h[0] > int(since or 0) and (since or not h[1]["deleted"])), key=lambda h: h[0])
+            return self.reply(200, {"items": [h[1] for h in items], "cursor": str(self.shelf.change), "more": False})
         if rest == ["progress"]:
             return self.reply(200, {"items": [self.position(i) for i in self.shelf.positions]})
         if len(rest) >= 2 and rest[0] == "books" and (book := self.book(rest[1])):
@@ -215,12 +219,27 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": "not_found", "message": "Not on your shelf."})
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         parts = self.path.strip("/").split("/")
+        if parts == ["client", "v1", "highlights"]:
+            return self.authorized() and self.reply(200, {"results": [self.highlight(item) for item in json.loads(body)["items"]]})
         if len(parts) == 2 and parts[0] == "grow" and parts[1].isdigit():
             book = self.shelf.grow(int(parts[1]))
             return self.reply(200, {"title": book["title"], "chapters": book["chapters"]})
         self.reply(404, {"error": "not_found", "message": "No such thing."})
+
+    def highlight(self, item):
+        held = self.shelf.highlights.get(item["id"])
+        if held and held[1]["modifiedAt"] > item["modifiedAt"]:
+            return {"id": item["id"], "status": "superseded", "highlight": held[1]}
+        if item.get("deleted"):
+            if not held:
+                return {"id": item["id"], "status": "not_found"}
+            item = held[1] | {"deleted": True, "text": "", "note": None, "modifiedAt": item["modifiedAt"]}
+        self.shelf.change += 1
+        stored = {"note": None, "before": None, "after": None, "chapter": None, "deleted": False} | item
+        self.shelf.highlights[item["id"]] = (self.shelf.change, stored)
+        return {"id": item["id"], "status": "stored", "highlight": stored}
 
     def log_message(self, format, *args):
         print(self.command, self.path, args[1] if len(args) > 1 else "")

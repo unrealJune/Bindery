@@ -1,6 +1,7 @@
 using Bindery.Core;
 using Bindery.Host.Configuration;
 using Bindery.Host.Data;
+using Bindery.Host.Highlights;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -46,6 +47,7 @@ public sealed class LibraryWriter(
     LibraryStore library,
     BookIndexer indexer,
     ShelfService shelves,
+    HighlightService highlights,
     IOptions<BinderyOptions> options,
     ILogger<LibraryWriter> logger)
 {
@@ -209,6 +211,10 @@ public sealed class LibraryWriter(
                 SourceId = followed.SourceId
             };
             await library.WriteSidecarAsync(directory, merged, cancellationToken);
+
+            // What this person marked in the other book is about the work, so it comes along.
+            // Before the other book goes: its rows and its file go with it.
+            await highlights.MoveAsync(other.Id, target.Id, sharedWithOthers ? owner : null, directory, cancellationToken);
 
             if (!sharedWithOthers)
             {

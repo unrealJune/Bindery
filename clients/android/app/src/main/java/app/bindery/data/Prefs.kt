@@ -53,6 +53,8 @@ data class ReaderSettings(
     val paginated: Boolean = true,
     val keepScreenOn: Boolean = true,
     val volumeKeys: Boolean = true,
+    /** The colour the next highlight is made in: the last one chosen. */
+    val highlightColor: String = "yellow",
 )
 
 class Prefs(private val context: Context) {
@@ -85,6 +87,7 @@ class Prefs(private val context: Context) {
             paginated = p[R_PAGINATED] ?: defaults.paginated,
             keepScreenOn = p[R_AWAKE] ?: defaults.keepScreenOn,
             volumeKeys = p[R_VOLUME] ?: defaults.volumeKeys,
+            highlightColor = p[R_HIGHLIGHT] ?: defaults.highlightColor,
         )
     }.distinctUntilChanged()
 
@@ -95,6 +98,9 @@ class Prefs(private val context: Context) {
     suspend fun syncNow(): SyncSettings = sync.first()
     suspend fun libraryRevision(): String? = context.store.data.first()[REVISION]
 
+    suspend fun highlightCursor(): String? = context.store.data.first()[HIGHLIGHTS]
+    suspend fun setHighlightCursor(cursor: String) = context.store.edit { it[HIGHLIGHTS] = cursor }
+
     suspend fun pair(url: String, token: String, session: SessionDto) = context.store.edit {
         it[SERVER] = url
         it[TOKEN] = token
@@ -103,11 +109,12 @@ class Prefs(private val context: Context) {
         session.device.name?.let { name -> it[DEVICE] = name } ?: it.remove(DEVICE)
         it[REJECTED] = false
         it.remove(REVISION)
+        it.remove(HIGHLIGHTS)
         it.remove(LAST_SYNC)
     }
 
     suspend fun unpair() = context.store.edit {
-        listOf(SERVER, TOKEN, SERVER_NAME, ACCOUNT, DEVICE, REVISION).forEach { key -> it.remove(key) }
+        listOf(SERVER, TOKEN, SERVER_NAME, ACCOUNT, DEVICE, REVISION, HIGHLIGHTS).forEach { key -> it.remove(key) }
         it.remove(REJECTED)
         it.remove(LAST_SYNC)
     }
@@ -136,6 +143,7 @@ class Prefs(private val context: Context) {
         it[R_PAGINATED] = settings.paginated
         it[R_AWAKE] = settings.keepScreenOn
         it[R_VOLUME] = settings.volumeKeys
+        it[R_HIGHLIGHT] = settings.highlightColor
     }
 
     private inline fun <reified T : Enum<T>> enumOr(name: String?, fallback: T): T =
@@ -149,6 +157,7 @@ class Prefs(private val context: Context) {
         val DEVICE = stringPreferencesKey("device")
         val REJECTED = booleanPreferencesKey("rejected")
         val REVISION = stringPreferencesKey("library_revision")
+        val HIGHLIGHTS = stringPreferencesKey("highlight_cursor")
         val LAST_SYNC = longPreferencesKey("last_sync")
         val ASKED_NOTIFY = booleanPreferencesKey("asked_notify")
         val DOWNLOAD_ALL = booleanPreferencesKey("download_all")
@@ -164,6 +173,7 @@ class Prefs(private val context: Context) {
         val R_PAGINATED = booleanPreferencesKey("reader_paginated")
         val R_AWAKE = booleanPreferencesKey("reader_awake")
         val R_VOLUME = booleanPreferencesKey("reader_volume")
+        val R_HIGHLIGHT = stringPreferencesKey("reader_highlight")
     }
 }
 

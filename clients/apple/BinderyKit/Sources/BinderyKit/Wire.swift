@@ -92,3 +92,51 @@ public struct PositionWriteDTO: Codable, Sendable {
     public var locator: LocatorDTO
     public var readAt: String
 }
+
+public struct HighlightDTO: Codable, Sendable {
+    public var id: String
+    public var bookId: String
+    public var text: String?
+    public var note: String?
+    public var color: String?
+    public var before: String?
+    public var after: String?
+    public var locator: LocatorDTO
+    public var chapter: String?
+    public var createdAt: String
+    public var modifiedAt: String
+    public var deleted: Bool?
+}
+
+public struct HighlightPageDTO: Codable, Sendable {
+    public var items: [HighlightDTO]?
+    public var cursor: String
+    public var more: Bool?
+}
+
+/// One change to send: a whole highlight, or a deletion with nothing but its id and time.
+public struct HighlightWriteDTO: Codable, Sendable {
+    public var id: String
+    public var modifiedAt: String
+    public var bookId: String?
+    public var text: String?
+    public var note: String?
+    public var color: String?
+    public var before: String?
+    public var after: String?
+    public var locator: LocatorDTO?
+    public var chapter: String?
+    public var createdAt: String?
+    public var deleted: Bool?
+}
+
+struct HighlightBatchDTO: Codable, Sendable { var items: [HighlightWriteDTO] }
+
+public struct HighlightResultDTO: Codable, Sendable {
+    public var id: String
+    public var status: String
+    public var highlight: HighlightDTO?
+    public var message: String?
+}
+
+struct HighlightResultsDTO: Codable, Sendable { var results: [HighlightResultDTO]? }

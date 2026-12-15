@@ -52,6 +52,16 @@ class Epub private constructor(
     fun spineIndexOf(path: String): Int = spine.indexOfFirst { it.href == path }
         .takeIf { it >= 0 } ?: spine.indexOfFirst { it.href.equals(path, ignoreCase = true) }
 
+    /** The text of a spine item as [Passages] compares it: no markup, no white space. */
+    fun squeezed(spineIndex: Int): String {
+        val item = spine.getOrNull(spineIndex) ?: return ""
+        // As XML when it says so: an HTML parser reads `<title/>` as a title that never ends.
+        val parser = if (item.mediaType == "application/xhtml+xml") Parser.xmlParser() else Parser.htmlParser()
+        val document = open(item.href)?.stream?.use { Jsoup.parse(it, null, "", parser) } ?: return ""
+        document.select("script, style").remove()
+        return Passages.squeeze((document.selectFirst("body") ?: document).wholeText())
+    }
+
     /** Position in the whole book for a position within one spine item. */
     fun totalProgression(spineIndex: Int, progression: Double): Double {
         val item = spine.getOrNull(spineIndex) ?: return 0.0

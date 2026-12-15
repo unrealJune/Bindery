@@ -55,6 +55,7 @@ Three durable claims:
 | `Data/` | EF Core entities, `BinderyDbContext`, migrations |
 | `Library/` | `LibraryStore` writes and reads the book directory; `LibraryScanner` reindexes it; `ShelfService` says whose shelf each book is on |
 | `Catalog/` | Paging, search and grouping queries behind both the UI and the feeds |
+| `Highlights/` | What people marked and wrote: the service every change goes through, and the file beside each book |
 | `Downloads/` | The queue, the worker, and the runner that drives one job to completion |
 | `Plugins/` | Registry, resolver, HTTP client, settings store, UI proxy |
 | `Opds/` | The feed endpoints and URL construction |
@@ -164,6 +165,18 @@ the group at the identity provider applies when they next sign in or their sessi
 rescans, and admin-only plugin actions and screens. Plugins are told who is acting by
 `X-Bindery-User` — an HMAC pseudonym, distinct per plugin, never the OIDC subject — and
 `X-Bindery-Role` (protocol §2.3).
+
+## Highlights and notes
+
+A highlight belongs to a person, and every device of theirs reads and writes the same set
+through `/client/v1/highlights` (`docs/CLIENT-API.md` §5). The web lists, searches, edits
+and deletes them; making one needs a reader, which the web interface does not have.
+
+They are the one thing here that cannot be fetched again, so they are not only in SQLite:
+`HighlightService` mirrors each book's to `bindery.highlights.json` beside it, and a rescan
+merges that file back in. A highlight is anchored by its words rather than an offset,
+because a serial's file is replaced whenever it gains a chapter. Merging two books moves
+their highlights to the one that stays.
 
 ## Plugin UI
 

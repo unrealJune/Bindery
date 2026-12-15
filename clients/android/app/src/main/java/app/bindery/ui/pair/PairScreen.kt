@@ -80,8 +80,12 @@ fun PairScreen(request: PairRequest?, canCancel: Boolean, onCancel: () -> Unit, 
                 if (BinderyApi.majorOf(session.api.version) != BinderyApi.SUPPORTED_MAJOR) {
                     "That server speaks a newer version of the Bindery API than this app. Update the app."
                 } else {
-                    // A different server means a different shelf: nothing carries over.
-                    graph.sync.unpair()
+                    // A different server means a different shelf: nothing carries over. The same
+                    // person pairing with the same server again keeps the highlights they made.
+                    val old = graph.prefs.pairingNow()
+                    graph.sync.unpair(
+                        keepHighlights = old?.serverUrl == address && old.accountName == session.account.displayName,
+                    )
                     graph.prefs.pair(address, token.trim(), session)
                     graph.scope.launch { graph.sync.sync() }
                     onPaired()

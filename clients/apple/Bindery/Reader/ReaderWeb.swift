@@ -26,6 +26,18 @@ final class ReaderWeb: NSObject {
         var ready: () -> Void = {}
         /// With the curl, the page asked to turn by one (a tap at the edge, a key).
         var turn: (Int) -> Void = { _ in }
+        /// A highlight was tapped.
+        var highlight: (_ id: String) -> Void = { _ in }
+        /// "Highlight" or "Add Note" was chosen for the selected text.
+        var selection: (_ spineIndex: Int, _ selection: Selection, _ withNote: Bool) -> Void = { _, _, _ in }
+    }
+
+    /// Selected text, as marks.js describes it: the start of a highlight.
+    struct Selection: Decodable {
+        var text: String
+        var before: String?
+        var after: String?
+        var progression: Double
     }
 
     let webView: WKWebView
@@ -35,11 +47,14 @@ final class ReaderWeb: NSObject {
     private var settings: [String: Any] = [:]
     /// The settings the chapter on screen was loaded with, to catch a change made while it loaded.
     private var loadedSettings = ""
+    /// The highlights of each chapter, as marks.js takes them, in JSON.
+    private var marks: [Int: String] = [:]
+    private var loadedMarks = "[]"
     private let bridge = Bridge()
     private var painting: [Int: CheckedContinuation<Void, Never>] = [:]
     private var nextToken = 1
 
-    private static let readerScript = resource("reader", "js")
+    private static let readerScript = resource("marks", "js") + "\n" + resource("reader", "js")
     private static let readerStyles = resource("reader", "css")
 
     private static func resource(_ name: String, _ ext: String) -> String {
@@ -71,11 +86,12 @@ final class ReaderWeb: NSObject {
         #if os(macOS)
         webView = TrackpadWebView(frame: .zero, configuration: configuration)
         #else
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView = PageWebView(frame: .zero, configuration: configuration)
         #endif
         super.init()
 
         bridge.owner = self
+        (webView as? Highlighting)?.highlight = { [weak self] in self?.takeSelection(withNote: $0) }
         webView.navigationDelegate = bridge
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsLinkPreview = false
@@ -101,13 +117,15 @@ final class ReaderWeb: NSObject {
 
     // ------------------------------------------------------------------ commands
 
-    func load(_ index: Int, progression: Double, anchor: String? = nil) {
+    func load(_ index: Int, progression: Double, anchor: String? = nil, mark: String? = nil) {
         guard let epub, epub.spine.indices.contains(index) else { return }
         spineIndex = index
         loadedSettings = Self.json(settings)
 
+        loadedMarks = marks[index] ?? "[]"
         let initial: [String: Any] = [
-            "settings": settings, "progression": min(1, max(0, progression)), "anchor": anchor ?? NSNull(),
+            "settings": settings, "progression": min(1, max(0, progression)), "anchor": anchor ?? NSNull(), "mark": mark ?? NSNull(),
+            "marks": (try? JSONSerialization.jsonObject(with: Data(loadedMarks.utf8))) ?? [],
             "hasPrevious": index > 0, "hasNext": index < epub.spine.count - 1,
         ]
         // What reader.js calls `BinderyHost`: on Android a Java object, here a few
@@ -122,6 +140,7 @@ final class ReaderWeb: NSObject {
             ready: function () { post({ t: 'ready' }); },
             tap: function () { post({ t: 'tap' }); },
             edge: function (d) { post({ t: 'edge', d: d }); },
+            mark: function (i) { post({ t: 'mark', i: i }); },
             turn: function (d) { post({ t: 'turn', d: d }); },
             painted: function (k) { post({ t: 'painted', k: k }); },
             link: function (u) { post({ t: 'link', u: u }); },
@@ -174,6 +193,44 @@ final class ReaderWeb: NSObject {
 
     func find(_ query: String, occurrence: Int, fallback: Double) {
         run("window.Bindery && Bindery.find(\(Self.literal(query)), \(occurrence), \(min(1, max(0, fallback))))")
+    }
+
+    /// To the page a highlight starts on, or to `fallback` when it is not in this chapter.
+    func mark(_ id: String, fallback: Double) {
+        run("window.Bindery && Bindery.mark(\(Self.literal(id)), \(min(1, max(0, fallback))))")
+    }
+
+    /// Returns whether the chapter on screen is drawn differently for it.
+    @discardableResult
+    func setMarks(_ highlights: [PlacedHighlight]) -> Bool {
+        let next = Dictionary(grouping: highlights.filter { $0.spineIndex != nil }, by: { $0.spineIndex! }).mapValues { here in
+            let list: [[String: Any]] = here.map { placed in
+                let record = placed.record
+                return [
+                    "id": record.id, "text": record.text, "before": record.before ?? "", "after": record.after ?? "",
+                    "progression": record.progression, "color": record.color, "note": record.note != nil,
+                ]
+            }
+            return (try? JSONSerialization.data(withJSONObject: list, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        }
+        let changed = next[spineIndex] != marks[spineIndex]
+        marks = next
+        if changed { sendMarks() }
+        return changed
+    }
+
+    private func sendMarks() {
+        run("window.Bindery && Bindery.marks(JSON.parse(\(Self.literal(marks[spineIndex] ?? "[]"))))")
+    }
+
+    /// Takes what is selected as the start of a highlight, and lets go of the selection.
+    func takeSelection(withNote: Bool) {
+        let index = spineIndex
+        webView.evaluateJavaScript("window.Bindery ? JSON.stringify(Bindery.selection()) : 'null'") { [weak self] result, _ in
+            guard let self, let json = result as? String, let selection = try? JSONDecoder().decode(Selection.self, from: Data(json.utf8)) else { return }
+            run("window.Bindery && Bindery.deselect()")
+            events.selection(index, selection, withNote)
+        }
     }
 
     /// Runs a command that answers with `painted(token)`, and waits for that — or for a
@@ -237,7 +294,10 @@ final class ReaderWeb: NSObject {
                 loadedSettings = current
                 run("window.Bindery && Bindery.apply(\(current))")
             }
+            // Highlights that arrived while the chapter loaded.
+            if (marks[spineIndex] ?? "[]") != loadedMarks { sendMarks() }
             events.ready()
+        case "mark": (body["i"] as? String).map(events.highlight)
         case "error": Logger(subsystem: "com.unrealjune.bindery", category: "reader").error("reader.js: \((body["m"] as? String) ?? "", privacy: .public)")
         case "tap": events.tap()
         case "turn": events.turn((body["d"] as? Int) ?? 0)
@@ -351,6 +411,25 @@ struct ReaderWebView: NSViewRepresentable {
 }
 #endif
 
+/// A web view whose menu over selected text also offers to highlight it.
+private protocol Highlighting: AnyObject { var highlight: (_ withNote: Bool) -> Void { get set } }
+
+#if os(iOS)
+private final class PageWebView: WKWebView, Highlighting {
+    var highlight: (Bool) -> Void = { _ in }
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard builder.system == .context else { return }
+        let menu = UIMenu(options: .displayInline, children: [
+            UIAction(title: "Highlight", image: UIImage(systemName: "highlighter")) { [weak self] _ in self?.highlight(false) },
+            UIAction(title: "Add Note", image: UIImage(systemName: "note.text.badge.plus")) { [weak self] _ in self?.highlight(true) },
+        ])
+        builder.insertSibling(menu, beforeMenu: .standardEdit)
+    }
+}
+#endif
+
 #if os(macOS)
 /// A two-finger swipe on the trackpad moves the page with the fingers, and lifting them
 /// finishes the turn or lets the page fall back, as a finger does on a phone.
@@ -358,8 +437,24 @@ struct ReaderWebView: NSViewRepresentable {
 /// The page's own wheel events cannot do this: they do not say when the fingers lift, and
 /// the momentum that follows looks the same as the swipe. AppKit's events do, so the swipe
 /// is followed here and the page is told where to be.
-private final class TrackpadWebView: WKWebView {
+private final class TrackpadWebView: WKWebView, Highlighting {
     var paged = false
+    var highlight: (Bool) -> Void = { _ in }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        // WebKit offers to copy exactly when something is selected.
+        guard menu.items.contains(where: { $0.identifier?.rawValue == "WKMenuItemIdentifierCopy" }) else { return }
+        let mark = NSMenuItem(title: "Highlight", action: #selector(markSelection), keyEquivalent: "")
+        let note = NSMenuItem(title: "Add Note", action: #selector(noteSelection), keyEquivalent: "")
+        for (index, item) in [mark, note, .separator()].enumerated() {
+            if !item.isSeparatorItem { item.target = self }
+            menu.insertItem(item, at: index)
+        }
+    }
+
+    @objc private func markSelection() { highlight(false) }
+    @objc private func noteSelection() { highlight(true) }
 
     private enum Gesture { case none, undecided, turning, passing, spent }
     private var gesture = Gesture.none

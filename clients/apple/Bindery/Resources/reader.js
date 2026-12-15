@@ -26,8 +26,15 @@
   // the reader moves.
   var target = init.progression;
   var anchor = init.anchor || null;
+  // Or a highlight, by id: kept in view across layout changes the way an anchor is.
+  var markAnchor = init.mark || null;
   var ready = false;
   var lastDrag = 0;
+  // Highlights are painted on both sheets (below), the one being read first.
+  var marks = window.BinderyMarks.attach(function () {
+    if (!sheets.length) return [];
+    return (sheets.length > 1 ? [sheets[top], sheets[1 - top]] : [sheets[0]]).map(flowOf);
+  });
 
   function applySettings(next) {
     settings = next;
@@ -96,6 +103,7 @@
     var copy = sheets[0].cloneNode(true);
     document.body.appendChild(copy);
     sheets.push(copy);
+    marks.draw();
   }
 
   function byId(id) {
@@ -192,9 +200,16 @@
     });
   }
 
-  function pageOfElement(element) {
-    var flow = element.closest('.b-flow');
-    var left = element.getBoundingClientRect().left - flow.getBoundingClientRect().left;
+  // What the reader asked to be at, if it is in this chapter: an element, or a highlight's
+  // range. Both can say where they are.
+  function anchored() {
+    return (markAnchor && marks.range(markAnchor)) || (anchor && byId(anchor)) || null;
+  }
+
+  function rectOf(place) { return place.getClientRects()[0] || place.getBoundingClientRect(); }
+
+  function pageOf(place) {
+    var left = rectOf(place).left - flowOf(sheets[top]).getBoundingClientRect().left;
     return Math.max(0, Math.floor((left + 1) / width));
   }
 
@@ -221,8 +236,8 @@
       pages = 1;
       page = 0;
       var range = Math.max(1, root.scrollHeight - window.innerHeight);
-      var element = anchor && byId(anchor);
-      window.scrollTo(0, element ? element.getBoundingClientRect().top + window.scrollY - settings.top : target * range);
+      var spot = anchored();
+      window.scrollTo(0, spot ? rectOf(spot).top + window.scrollY - settings.top : target * range);
       return;
     }
 
@@ -233,8 +248,8 @@
     width = window.innerWidth;
     pages = Math.max(1, Math.ceil((flowOf(sheets[top]).scrollWidth - 1) / width));
 
-    var anchored = anchor && byId(anchor);
-    page = anchored ? Math.min(pages - 1, pageOfElement(anchored)) : pageOfProgression(target);
+    var place = anchored();
+    page = place ? Math.min(pages - 1, pageOf(place)) : pageOfProgression(target);
     settle();
   }
 
@@ -250,6 +265,7 @@
     if (byReader) {
       target = now;
       anchor = null;
+      markAnchor = null;
     }
     host.progress(now, page, pages, !!byReader);
   }
@@ -384,6 +400,9 @@
 
     if (selecting()) return;
 
+    var mark = marks.at(event.clientX, event.clientY);
+    if (mark) { host.mark(mark); return; }
+
     var x = event.clientX / window.innerWidth;
     if (settings.paged && x < 0.28) go(page - 1, true);
     else if (settings.paged && x > 0.72) go(page + 1, true);
@@ -459,6 +478,7 @@
   function start() {
     chapterNav();
     wrap();
+    marks.set(init.marks);
     layout();
     ready = true;
     root.classList.add('b-ready');
@@ -513,7 +533,7 @@
       at = text.indexOf(needle, at + 1);
       if (at < 0) break;
     }
-    if (at < 0 || !needle) { target = fallback; anchor = null; layout(); report(true); return; }
+    if (at < 0 || !needle) { target = fallback; anchor = null; markAnchor = null; layout(); report(true); return; }
 
     var range = document.createRange();
     var start = map[at];
@@ -569,13 +589,27 @@
     goTo: function (value) {
       target = value;
       anchor = null;
+      markAnchor = null;
       layout();
       report(true);
     },
     anchor: function (id) {
       anchor = id;
+      markAnchor = null;
       layout();
       report(true);
-    }
+    },
+    // The highlights in this chapter: [{ id, text, before, after, progression, color, note }].
+    marks: function (next) { marks.set(next); },
+    // To the page a highlight starts on, or to `fallback` when it is not in the chapter.
+    mark: function (id, fallback) {
+      markAnchor = id;
+      anchor = null;
+      target = fallback;
+      layout();
+      report(true);
+    },
+    selection: function () { return marks.selection(); },
+    deselect: function () { window.getSelection().removeAllRanges(); }
   };
 })();

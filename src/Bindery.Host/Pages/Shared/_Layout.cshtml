@@ -112,7 +112,7 @@
                 </svg>
                 <span>Intake</span>
             </a>
-            <a class="@(under("/Library") || under("/Book") ? "is-current" : null)" asp-page="/Library">
+            <a class="@(under("/Library") || under("/Book") || under("/highlights") ? "is-current" : null)" asp-page="/Library">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M4 4h5a2 2 0 0 1 2 2v13a2 2 0 0 0-2-2H4z" /><path d="M20 4h-5a2 2 0 0 0-2 2v13a2 2 0 0 1 2-2h5z" />
                 </svg>

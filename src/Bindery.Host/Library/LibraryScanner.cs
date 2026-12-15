@@ -1,4 +1,5 @@
 using Bindery.Host.Data;
+using Bindery.Host.Highlights;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bindery.Host.Library;
@@ -15,13 +16,15 @@ public sealed record ScanReport(int Added, int Updated, int Removed, int Skipped
 /// This is what makes "the database is a rebuildable index" a fact rather than a slogan.
 /// Delete <c>bindery.db</c>, restart, run a scan, and the library is back — because every
 /// book directory carries a <c>bindery.json</c> sidecar with the metadata the database
-/// would otherwise be the only copy of — shelves included.
+/// would otherwise be the only copy of — shelves included,
+/// and people's highlights from the file beside it.
 /// </remarks>
 public sealed class LibraryScanner(
     BinderyDbContext db,
     LibraryStore library,
     BookIndexer indexer,
     ShelfService shelves,
+    HighlightService highlights,
     ILogger<LibraryScanner> logger)
 {
     public async Task<ScanReport> ScanAsync(CancellationToken cancellationToken)
@@ -55,6 +58,7 @@ public sealed class LibraryScanner(
             {
                 var existing = await indexer.FindForAsync(sidecar.Id, directory, cancellationToken);
                 var indexed = await indexer.IndexAsync(sidecar, directory, existing, cancellationToken);
+                await highlights.RestoreAsync(indexed.Book.Id, directory, cancellationToken);
 
                 if (indexed.WasNew)
                 {

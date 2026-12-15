@@ -1721,6 +1721,84 @@ form > label {
     font-size: 0.86rem;
 }
 
+/*
+    Highlights. The bar carries the color the person chose; the passage is set as reading
+    text and the note as theirs.
+*/
+.highlight-list { display: flex; flex-direction: column; gap: var(--s7); }
+
+.highlight {
+    --mark: light-dark(#d9a400, #f2c84b);
+    padding-left: var(--s6);
+    border-left: 4px solid var(--mark);
+    min-width: 0;
+}
+
+.highlight-yellow { --mark: light-dark(#d9a400, #f2c84b); }
+.highlight-green { --mark: light-dark(#3f9b4f, #6fce7f); }
+.highlight-blue { --mark: light-dark(#2f7fc4, #74b4ec); }
+.highlight-pink { --mark: light-dark(#cf4f86, #f08bb4); }
+.highlight-purple { --mark: light-dark(#8457c2, #b795ec); }
+
+.highlight blockquote {
+    max-width: 68ch;
+    margin: 0;
+    color: var(--ink-strong);
+    font-size: 0.98rem;
+    line-height: 1.65;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.highlight-note {
+    max-width: 68ch;
+    margin: var(--s3) 0 0;
+    color: var(--ink-body);
+    font-size: 0.88rem;
+    line-height: 1.6;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.highlight footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--s2) var(--s5);
+    margin-top: var(--s3);
+    color: var(--ink-muted);
+    font-size: 0.78rem;
+}
+
+.highlight-edit > summary { cursor: pointer; color: var(--accent); }
+.highlight-edit > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.highlight-edit[open] { flex-basis: 100%; }
+.highlight-edit form { display: flex; flex-direction: column; gap: var(--s2); max-width: 40rem; margin-top: var(--s4); }
+.highlight-edit textarea { min-height: 6rem; resize: vertical; }
+.highlight-colors { display: flex; gap: var(--s4); margin: 0; padding: 0; border: 0; }
+.highlight-colors legend {
+    margin-bottom: var(--s2);
+    padding: 0;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+}
+.highlight-color { display: inline-flex; cursor: pointer; }
+.highlight-color input {
+    appearance: none;
+    width: 2rem;
+    height: 2rem;
+    margin: 0;
+    border: 3px solid var(--mark);
+    border-radius: 50%;
+    cursor: pointer;
+}
+.highlight-color input:checked { background: var(--mark); box-shadow: inset 0 0 0 3px var(--surface-raised, Canvas); }
+.highlight-color input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.highlight-edit-actions { display: flex; align-items: center; gap: var(--s6); margin-top: var(--s3); }
+
 .file-table { display: flex; flex-direction: column; border-top: 1px solid var(--hairline); }
 
 .file-row {

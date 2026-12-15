@@ -23,6 +23,10 @@ import app.bindery.sync.SyncState
 import app.bindery.ui.book.BookContent
 import app.bindery.ui.library.LibraryContent
 import app.bindery.ui.pair.PairContent
+import app.bindery.data.HighlightRow
+import app.bindery.ui.reader.HighlightEditor
+import app.bindery.ui.reader.HighlightList
+import app.bindery.ui.reader.PlacedHighlight
 import app.bindery.ui.reader.ReaderChrome
 import app.bindery.ui.reader.TextSettings
 import app.bindery.ui.settings.SettingsContent
@@ -112,6 +116,20 @@ class ScreensTest {
 
     @Test fun readerLight() = once("reader", false) { Page(false) }
     @Test fun readerDark() = once("reader", true) { Page(true) }
+
+    private fun marked(id: String, color: String, text: String, note: String?, chapter: Int?) = PlacedHighlight(
+        HighlightRow(id, "1", text, note, color, null, null, null, chapter ?: 0, 0.1, 0.1, "Chapter ${chapter ?: 9}", now, now), chapter,
+    )
+
+    private val marks = listOf(
+        marked("a", "yellow", "Every evening the count came up one short.", null, 3),
+        marked("b", "blue", "She set the ladder against the post and climbed, and did not look down at the water.", "First time she goes up alone.", 12),
+        marked("c", "pink", "The keeper's name was never Tobias.", "Retconned?", null),
+    )
+
+    @Test fun highlights() = once("highlights", false) { HighlightList(marks) {} }
+    @Test fun highlightsDark() = once("highlights", true) { HighlightList(marks) {} }
+    @Test fun highlightEditor() = once("highlight-editor", false) { HighlightEditor(marks[1].row, { _, _ -> }, {}) }
 
     @Test fun textSettings() = once("text-settings", false) {
         TextSettings(ReaderSettings(theme = ReaderTheme.SEPIA), readerPalette(ReaderTheme.SEPIA, MaterialTheme.colorScheme, false)) {}

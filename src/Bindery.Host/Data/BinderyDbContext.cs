@@ -35,6 +35,8 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
     public DbSet<FeedTokenEntity> FeedTokens => Set<FeedTokenEntity>();
     public DbSet<ReadProgressEntity> ReadProgress => Set<ReadProgressEntity>();
 
+    public DbSet<HighlightEntity> Highlights => Set<HighlightEntity>();
+
     public DbSet<CirculationAccountEntity> CirculationAccounts => Set<CirculationAccountEntity>();
 
     public DbSet<CirculationItemEntity> CirculationItems => Set<CirculationItemEntity>();
@@ -212,6 +214,18 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
             progress.HasOne(p => p.Book)
                 .WithMany()
                 .HasForeignKey(p => p.BookId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        model.Entity<HighlightEntity>(highlight =>
+        {
+            highlight.Property(h => h.Id).ValueGeneratedNever();
+            highlight.HasIndex(h => new { h.Owner, h.Revision });
+            highlight.HasIndex(h => h.BookId);
+
+            highlight.HasOne(h => h.Book)
+                .WithMany()
+                .HasForeignKey(h => h.BookId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

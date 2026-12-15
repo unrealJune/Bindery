@@ -1,8 +1,8 @@
 # Bindery for KOReader
 
 A KOReader plugin that makes an e-ink reader a Bindery device: pair once, and the
-person's shelf downloads to a folder, stays up to date, and the reading position follows
-them between this reader and the Android app. It speaks the same contract as every other
+person's shelf downloads to a folder, stays up to date, and the reading position,
+highlights and notes follow them between this reader and their other devices. It speaks the same contract as every other
 client, [`docs/CLIENT-API.md`](../../docs/CLIENT-API.md).
 
 It is a plugin, not a fork. KOReader does the reading — rendering, fonts, gestures, the
@@ -23,6 +23,15 @@ Library then shows the Bindery folder as the shelf.
 - **Reading position.** Opening a Bindery book moves to wherever another device left off,
   if that is newer. Closing the book, sleeping the device, and every ten minutes of reading
   record this device's place.
+- **Highlights and notes, both ways.** A passage marked here, its note and its colour reach
+  the person's other devices, and theirs are drawn here, as ordinary KOReader highlights:
+  everything KOReader does with a highlight works on them. Highlights made before the
+  plugin could do this are sent too. They are found by their words
+  (`docs/CLIENT-API.md` §5.2), so a serial that gains a chapter keeps them in place; one
+  whose passage the author rewrote stays in Bindery but is not shown here. KOReader's nine
+  colours become Bindery's five (orange and gray are yellow, olive is green, cyan is blue),
+  and Bindery's pink is KOReader's red. Reflowable books only. Deleting one deletes it
+  everywhere; losing the book's KOReader settings does not, and they come back.
 - **Only Bindery.** Pairing offers to make Bindery the device's whole library: KOReader
   opens on the shelf and stays in it, and its other ways of getting books or syncing a
   place (OPDS, Calibre, cloud storage, news, Wallabag, KOSync) are switched off. *Only
@@ -82,6 +91,8 @@ way: a host that puts a sign-in page in front of `/client/v1` will not work.
 | `bindery.koplugin/binderyapi.lua` | The client API over KOReader's sockets |
 | `bindery.koplugin/shelf.lua` | What a sync must download and remove. Pure |
 | `bindery.koplugin/locator.lua` | KOReader's xpointer and pages ↔ the API's locator. Pure |
+| `bindery.koplugin/highlights.lua` | KOReader's annotations ↔ the API's highlights: what was made, changed or deleted on which side. Pure |
+| `bindery.koplugin/annotator.lua` | The open book's annotations: describing one in words, and finding words in the book |
 | `bindery.koplugin/telemetry.lua` | The battery and sync record, its summary, and its OTLP form. Pure |
 | `bindery.koplugin/policy.lua` | When Wi-Fi may be turned on to sync. Pure |
 | `spec/run.lua` | Tests for the pure parts |

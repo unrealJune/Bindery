@@ -111,6 +111,17 @@ private struct ReaderContent: View {
         .navigationSubtitle(reader.chapterTitle ?? "")
         .toolbar { macToolbar }
         #endif
+        // Made here, or brought by a sync: either way the shelf has it, and the page follows.
+        .onChange(of: reader.held) { Task { await reader.placeHighlights() } }
+        .sheet(isPresented: Binding(get: { edited != nil }, set: { if !$0 { reader.editing = nil } })) {
+            if let edited {
+                HighlightEditor(reader: reader, record: edited).id(edited.id)
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .alert(reader.refusal ?? "", isPresented: Binding(get: { reader.refusal != nil }, set: { if !$0 { reader.refusal = nil } })) {
+            Button("OK") {}
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { reader.flush() }
         }
@@ -121,6 +132,8 @@ private struct ReaderContent: View {
             #endif
         }
     }
+
+    private var edited: HighlightRecord? { reader.editing.flatMap { id in reader.held.first { $0.id == id } } }
 
     /// The book's pages: paper that curls, or the web view turning its own.
     @ViewBuilder
@@ -190,6 +203,9 @@ private struct ReaderContent: View {
                 .keyboardShortcut("]", modifiers: .command)
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            Button("Highlight", systemImage: "highlighter") { reader.web.takeSelection(withNote: false) }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .help("Highlight the selected text")
             Button("Contents", systemImage: "list.bullet") { showingContents.toggle() }
                 .keyboardShortcut("t", modifiers: .command)
                 .popover(isPresented: $showingContents, arrowEdge: .bottom) {

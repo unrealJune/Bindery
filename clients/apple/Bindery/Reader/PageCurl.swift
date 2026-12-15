@@ -106,6 +106,12 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         prepare()
     }
 
+    /// The same pages, drawn differently: something was highlighted, or no longer is.
+    func pagesChanged() {
+        photosOf = ""
+        placeChanged()
+    }
+
     /// Photographs what is missing, one run at a time: a peek moves the live page, so two
     /// runs at once would photograph each other's pages. A run is never cancelled halfway;
     /// asked again while one is going, it goes round once more when it ends.

@@ -22,6 +22,7 @@
     <Compile Include="Protocol.fs" />
     <Compile Include="Circulation.fs" />
     <Compile Include="UpdatePolicy.fs" />
+    <Compile Include="Highlights.fs" />
     <Compile Include="Routing.fs" />
     <Compile Include="Opds.fs" />
     <Compile Include="OpdsAtom.fs" />

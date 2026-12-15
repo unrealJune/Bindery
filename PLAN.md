@@ -355,6 +355,11 @@ downloads use too. The reference consumer is `plugins/bibliocommons` (Seattle Pu
 KCLS). This is the first per-person data in Bindery; the book library itself stays shared.
 Migration `AddCirculationAndNotifications` is additive and touches no book table.
 
+**Highlights and notes have since shipped** (`docs/CLIENT-API.md` §5): per person, made in
+the Android, Apple and KOReader clients, listed and edited on the web, and kept in a file
+beside each book so they survive the database. Still out: highlighting in the web
+interface, which has no reader.
+
 ## 11. Known risks
 
 1. **OPDS client compatibility.** Spec-valid ≠ works in KOReader. Test on real clients early.

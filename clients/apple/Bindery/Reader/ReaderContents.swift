@@ -11,6 +11,7 @@ struct ContentsList: View {
     let done: () -> Void
 
     @State private var open: Set<Int> = []
+    @State private var marked = false
 
     var body: some View {
         let current = reader.epub?.tocIndex(at: reader.place.spineIndex)
@@ -19,12 +20,29 @@ struct ContentsList: View {
             ScrollViewReader { scroll in
                 List {
                     if reader.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
-                        contents(reader.epub?.tocTree ?? [], current: current)
+                        if marked {
+                            HighlightRows(reader: reader, done: done)
+                        } else {
+                            contents(reader.epub?.tocTree ?? [], current: current)
+                        }
                     } else {
                         results
                     }
                 }
                 .listStyle(.plain)
+                // Over the list rather than in it: a long contents opens scrolled to here.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if reader.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Picker("Show", selection: $marked) {
+                            Text("Contents").tag(false)
+                            Text("Highlights").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                    }
+                }
                 .onAppear {
                     guard let current, let epub = reader.epub else { return }
                     open.formUnion(epub.tocAncestors(of: current))
@@ -33,7 +51,12 @@ struct ContentsList: View {
             }
             .searchable(text: $reader.searchQuery, placement: searchPlacement, prompt: "Search This Book")
             .overlay {
-                if reader.searchQuery.isEmpty, reader.epub?.toc.isEmpty ?? true {
+                if reader.searchQuery.isEmpty, marked {
+                    if reader.highlights.isEmpty {
+                        ContentUnavailableView("No Highlights", systemImage: "highlighter", description: Text("Select some text in the book, then choose Highlight."))
+                            .allowsHitTesting(false)
+                    }
+                } else if reader.searchQuery.isEmpty, reader.epub?.toc.isEmpty ?? true {
                     ContentUnavailableView("No Contents", systemImage: "list.bullet", description: Text("Search finds any words in the book."))
                 }
             }

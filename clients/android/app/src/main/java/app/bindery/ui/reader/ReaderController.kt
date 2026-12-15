@@ -4,6 +4,10 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.graphics.Rect
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
@@ -11,7 +15,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import app.bindery.R
 import app.bindery.epub.Epub
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -27,14 +35,23 @@ interface ReaderEvents {
     fun onTap()
     fun onInternalLink(spineIndex: Int, fragment: String?)
     fun onExternalLink(url: String)
+    /** A highlight was tapped. */
+    fun onHighlight(id: String)
+    /** "Highlight" or "Note" was chosen for the selected text. */
+    fun onSelection(spineIndex: Int, selection: Selection, withNote: Boolean)
 }
+
+/** Selected text, as marks.js describes it: the start of a highlight. */
+@Serializable
+data class Selection(val text: String, val before: String? = null, val after: String? = null, val progression: Double = 0.0)
 
 /** Called by name from reader.js; every method arrives on a WebView thread. */
 class ReaderBridge(private val controller: ReaderController) {
     @JavascriptInterface fun initial(): String = controller.initial
-    @JavascriptInterface fun ready() = Unit
+    @JavascriptInterface fun ready() = controller.postReady()
     @JavascriptInterface fun tap() = controller.post { it.onTap() }
     @JavascriptInterface fun edge(direction: Int) = controller.post { it.onEdge(direction) }
+    @JavascriptInterface fun mark(id: String) = controller.post { it.onHighlight(id) }
     @JavascriptInterface fun link(url: String) = controller.postLink(url)
 
     @JavascriptInterface
@@ -56,6 +73,9 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     private val assets = context.assets
     private var settings: JsonObject = JsonObject(emptyMap())
     private var destroyed = false
+    private var marks: Map<Int, JsonArray> = emptyMap()
+    /** What the chapter was loaded with, to catch highlights that arrived while it loaded. */
+    private var loadedMarks: JsonArray? = null
 
     @Volatile var initial: String = "{}"
         private set
@@ -63,7 +83,7 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     var spineIndex: Int = -1
         private set
 
-    val view: WebView = WebView(context).apply {
+    val view: WebView = PageView(context).apply {
         // WebView reads its own layout params, not the size it is given: with anything but
         // MATCH_PARENT it lays the page out as if the viewport had no height, `100vh` is
         // zero, and a paginated chapter comes out one line to a page. Compose's AndroidView
@@ -82,13 +102,16 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         webViewClient = Client()
     }
 
-    fun load(index: Int, progression: Double, anchor: String? = null) {
+    fun load(index: Int, progression: Double, anchor: String? = null, mark: String? = null) {
         val item = epub.spine.getOrNull(index) ?: return
         spineIndex = index
+        loadedMarks = marks[index]
         initial = buildJsonObject {
             put("settings", settings)
             put("progression", progression.coerceIn(0.0, 1.0))
             put("anchor", anchor)
+            put("mark", mark)
+            put("marks", marks[index] ?: NO_MARKS)
             put("hasPrevious", index > 0)
             put("hasNext", index < epub.spine.lastIndex)
         }.toString()
@@ -108,6 +131,28 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     fun goTo(progression: Double) = js("window.Bindery && Bindery.goTo(${progression.coerceIn(0.0, 1.0)})")
     fun anchor(id: String) = js("window.Bindery && Bindery.anchor(${JsonPrimitive(id)})")
 
+    /** To the page a highlight starts on, or to [fallback] when it is not in this chapter. */
+    fun mark(id: String, fallback: Double) =
+        js("window.Bindery && Bindery.mark(${JsonPrimitive(id)}, ${fallback.coerceIn(0.0, 1.0)})")
+
+    /** The highlights of each chapter, as marks.js takes them. */
+    fun setMarks(next: Map<Int, JsonArray>) {
+        val changed = next[spineIndex] != marks[spineIndex]
+        marks = next
+        if (changed) js("window.Bindery && Bindery.marks(${next[spineIndex] ?: NO_MARKS})")
+    }
+
+    private fun takeSelection(withNote: Boolean, then: () -> Unit) {
+        val index = spineIndex
+        view.evaluateJavascript("window.Bindery ? Bindery.selection() : null") { result ->
+            then()
+            if (destroyed) return@evaluateJavascript
+            val selection = runCatching { Json.decodeFromString<Selection?>(result) }.getOrNull() ?: return@evaluateJavascript
+            js("window.Bindery && Bindery.deselect()")
+            events.onSelection(index, selection, withNote)
+        }
+    }
+
     fun destroy() {
         destroyed = true
         main.removeCallbacksAndMessages(null)
@@ -122,6 +167,11 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
 
     internal fun post(block: (ReaderEvents) -> Unit) {
         main.post { if (!destroyed) block(events) }
+    }
+
+    internal fun postReady() = post {
+        val current = marks[spineIndex]
+        if (current != loadedMarks) js("window.Bindery && Bindery.marks(${current ?: NO_MARKS})")
     }
 
     internal fun postProgress(progression: Double, page: Int, pages: Int, byReader: Boolean) {
@@ -152,6 +202,37 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         if (!url.startsWith(ORIGIN + BOOK)) return null
         val encoded = url.removePrefix(ORIGIN + BOOK).substringBefore('#').substringBefore('?')
         return runCatching { URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8") }.getOrNull()
+    }
+
+    /** A WebView whose selection menu also offers to highlight. */
+    private inner class PageView(context: Context) : WebView(context) {
+        override fun startActionMode(callback: ActionMode.Callback, type: Int): ActionMode? =
+            super.startActionMode(SelectionMenu(callback), type)
+    }
+
+    private inner class SelectionMenu(private val own: ActionMode.Callback) : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean = own.onCreateActionMode(mode, menu).also { offer(menu) }
+
+        // WebView rebuilds its menu as the selection changes.
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = own.onPrepareActionMode(mode, menu) or offer(menu)
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            if (item.itemId != R.id.highlight && item.itemId != R.id.highlight_note) return own.onActionItemClicked(mode, item)
+            takeSelection(withNote = item.itemId == R.id.highlight_note) { mode.finish() }
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) = own.onDestroyActionMode(mode)
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) =
+            if (own is ActionMode.Callback2) own.onGetContentRect(mode, view, outRect) else super.onGetContentRect(mode, view, outRect)
+
+        private fun offer(menu: Menu): Boolean {
+            if (menu.findItem(R.id.highlight) != null) return false
+            menu.add(Menu.NONE, R.id.highlight, 0, "Highlight")
+            menu.add(Menu.NONE, R.id.highlight_note, 0, "Add note")
+            return true
+        }
     }
 
     private inner class Client : WebViewClient() {
@@ -187,6 +268,8 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     }
 
     companion object {
+        private val NO_MARKS = JsonArray(emptyList())
+
         /** `.invalid` never resolves; nothing is ever actually sent anywhere. */
         const val ORIGIN = "https://reader.bindery.invalid"
         private const val BOOK = "/book/"
@@ -202,6 +285,7 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         private const val INJECTED =
             """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>""" +
                 """<link rel="stylesheet" type="text/css" href="/__bindery/reader.css"/>""" +
+                """<script type="text/javascript" src="/__bindery/marks.js"></script>""" +
                 """<script type="text/javascript" src="/__bindery/reader.js"></script>"""
 
         private val HEAD_CLOSE = Regex("</head\\s*>", RegexOption.IGNORE_CASE)

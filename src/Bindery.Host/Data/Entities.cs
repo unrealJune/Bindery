@@ -455,6 +455,64 @@ public class ReadProgressEntity
 }
 
 /// <summary>
+/// A passage one person marked in a book, with their note (docs/CLIENT-API.md §5).
+/// </summary>
+/// <remarks>
+/// Mirrored into a file beside the book, which a rescan reads back: unlike everything else
+/// in this database, nobody can fetch or re-derive what a person wrote. Change rows only
+/// through <c>HighlightService</c>, which keeps both in step. A deleted highlight stays as a
+/// row with its words removed, so other devices learn of the deletion.
+/// </remarks>
+public class HighlightEntity
+{
+    /// <summary>Chosen by the device that made it.</summary>
+    public Guid Id { get; set; }
+
+    [MaxLength(200)]
+    public string Owner { get; set; } = string.Empty;
+
+    public Guid BookId { get; set; }
+
+    public BookEntity Book { get; set; } = null!;
+
+    public string Text { get; set; } = string.Empty;
+
+    public string? Note { get; set; }
+
+    [MaxLength(20)]
+    public string Color { get; set; } = string.Empty;
+
+    /// <summary>The words either side, which tell two identical passages apart.</summary>
+    [MaxLength(64)]
+    public string? Before { get; set; }
+
+    [MaxLength(64)]
+    public string? After { get; set; }
+
+    [MaxLength(300)]
+    public string? Chapter { get; set; }
+
+    [MaxLength(400)]
+    public string? Href { get; set; }
+
+    public int SpineIndex { get; set; }
+
+    public double Progression { get; set; }
+
+    public double TotalProgression { get; set; }
+
+    public DateTimeOffset CreatedAt { get; set; }
+
+    /// <summary>When the person last changed it, by their device's clock. The newest wins.</summary>
+    public DateTimeOffset ModifiedAt { get; set; }
+
+    public bool Deleted { get; set; }
+
+    /// <summary>Grows with every change; what a device's cursor counts.</summary>
+    public long Revision { get; set; }
+}
+
+/// <summary>
 /// One person's account at a library, connected through a circulation plugin (protocol 3.8).
 /// </summary>
 /// <remarks>

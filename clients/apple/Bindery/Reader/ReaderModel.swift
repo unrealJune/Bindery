@@ -39,6 +39,15 @@ final class ReaderModel {
     private(set) var searchHits: [SearchHit] = []
     private(set) var searching = false
 
+    /// This book's highlights, in reading order.
+    private(set) var highlights: [PlacedHighlight] = []
+    /// The highlight whose colour and note are open, by id.
+    var editing: String?
+    /// Said once, then cleared: why a highlight was not made.
+    var refusal: String?
+    /// The chapter each highlight was found in, by its id, so each is looked for once.
+    @ObservationIgnored private var places: [String: Int?] = [:]
+
     let web = ReaderWeb()
     let bookID: String
     @ObservationIgnored private let app: AppModel
@@ -73,6 +82,8 @@ final class ReaderModel {
         web.events.internalLink = { [weak self] in self?.jump($0, 0, anchor: $1) }
         web.events.externalLink = { [weak self] in self?.openExternal($0) }
         web.events.ready = { [weak self] in self?.onReady() }
+        web.events.highlight = { [weak self] in self?.editing = $0 }
+        web.events.selection = { [weak self] in self?.highlight($0, $1, withNote: $2) }
         web.events.turn = { [weak self] direction in
             #if os(iOS)
             self?.curlView?.turn(direction)
@@ -104,8 +115,11 @@ final class ReaderModel {
         place = Place(spineIndex: start.0, progression: start.1)
         phase = .ready
 
+        await placeHighlights()
+
         // Asked after the book is on screen: reading never waits for the network.
         offer = await app.sync.newerElsewhere(bookID)
+        await app.sync.refreshHighlights()
     }
 
     /// Shows the first chapter. Called once the screen has told the web view how a page
@@ -277,6 +291,71 @@ final class ReaderModel {
         jump(index, progression, anchor: nil)
     }
 
+    // ------------------------------------------------------------------ highlights
+
+    /// What the shelf holds for this book; a change to it is drawn by `placeHighlights`.
+    var held: [HighlightRecord] { app.shelf.highlights(in: bookID) }
+
+    /// Finds the chapter of each highlight that is new here, and draws them all.
+    func placeHighlights() async {
+        guard let epub else { return }
+        let unplaced = held.filter { places[$0.id] == nil }
+        if !unplaced.isEmpty {
+            let found = await Task.detached(priority: .userInitiated) { Passages.place(unplaced, in: epub) }.value
+            places.merge(found) { _, new in new }
+        }
+        // Read again: more may have changed while the chapters were searched. One that came
+        // meanwhile is placed by the change that brought it.
+        highlights = held.compactMap { record in places[record.id].map { PlacedHighlight(record: record, spineIndex: $0) } }
+            .sorted { ($0.spineIndex ?? $0.record.spineIndex, $0.record.progression) < ($1.spineIndex ?? $1.record.spineIndex, $1.record.progression) }
+        let redrawn = web.setMarks(highlights)
+        #if os(iOS)
+        if redrawn { curlView?.pagesChanged() }
+        #else
+        _ = redrawn
+        #endif
+    }
+
+    private func highlight(_ spineIndex: Int, _ selection: ReaderWeb.Selection, withNote: Bool) {
+        guard let epub, epub.spine.indices.contains(spineIndex) else { return }
+        // The contract's limit; cutting a passage short would quietly lose its end.
+        guard selection.text.utf16.count <= HighlightRecord.longestText else {
+            refusal = "That's too much to highlight at once."
+            return
+        }
+        let record = HighlightRecord(
+            bookID: bookID, text: selection.text, color: app.shelf.readerSettings.highlightColor.rawValue,
+            before: selection.before, after: selection.after, href: epub.spine[spineIndex].href, spineIndex: spineIndex,
+            progression: selection.progression, totalProgression: epub.totalProgression(spineIndex: spineIndex, progression: selection.progression),
+            chapter: epub.chapterTitle(at: spineIndex).map { String($0.prefix(300)) }
+        )
+        places[record.id] = .some(spineIndex)
+        app.shelf.add(record)
+        if withNote { editing = record.id }
+    }
+
+    func chooseColor(_ color: HighlightColor) { app.shelf.readerSettings.highlightColor = color }
+    func changeHighlight(_ id: String, color: String, note: String) { app.shelf.changeHighlight(id, color: color, note: note) }
+
+    func deleteHighlight(_ id: String) {
+        if editing == id { editing = nil }
+        app.shelf.deleteHighlight(id)
+    }
+
+    /// To a highlight's page, as a jump the back button can undo.
+    func show(_ highlight: PlacedHighlight) {
+        guard let index = highlight.spineIndex else { return }
+        markReturn()
+        moved = true
+        if index == web.spineIndex, chapterShown {
+            web.mark(highlight.id, fallback: highlight.record.progression)
+            return
+        }
+        chapterShown = false
+        place = Place(spineIndex: index, progression: highlight.record.progression)
+        web.load(index, progression: highlight.record.progression, mark: highlight.id)
+    }
+
     // ------------------------------------------------------------------ search
 
     private func searchSoon() {
@@ -342,7 +421,7 @@ final class ReaderModel {
         write()
         app.shelf.flush()
         let sync = app.sync
-        Task { await sync.pushPositions() }
+        Task { await sync.pushReading() }
     }
 
     func close() {
