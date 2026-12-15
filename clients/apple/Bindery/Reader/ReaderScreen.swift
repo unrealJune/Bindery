@@ -152,7 +152,7 @@ private struct ReaderContent: View {
                 .foregroundStyle(palette.textColor.opacity(0.5))
                 .lineLimit(1)
                 .padding(.horizontal, 40)
-                .padding(.top, max(top - 4, 24))
+                .padding(.top, max(top + 4, 24))
                 .accessibilityAddTraits(.isHeader)
                 .transition(.opacity)
             }
@@ -279,8 +279,8 @@ private struct Appearance: Equatable {
             "link": palette.link,
             "selection": palette.selection,
             "margin": (Double(settings.margin) / zoom).rounded(),
-            "top": (Double(top + 28) / zoom).rounded(), // room for the title line under the island
-            "bottom": (Double(max(bottom, 10) + 54) / zoom).rounded(), // clear of the foot row and its buttons
+            "top": (Double(top + 36) / zoom).rounded(), // room for the title line under the island
+            "bottom": (Double(max(bottom, 10) + 46) / zoom).rounded(), // clear of the foot row and its buttons
         ], zoom: zoom, background: palette.backgroundColor, paged: settings.paginated)
     }
 }
