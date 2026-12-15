@@ -91,6 +91,9 @@ private struct ReaderContent: View {
         #if os(iOS)
         .statusBarHidden(!reader.chromeShown)
         .persistentSystemOverlays(reader.chromeShown ? .automatic : .hidden)
+        // The scrubber sits just above the home indicator, and a sideways swipe there is
+        // the system's app switcher: ask for that swipe twice, so a scrub isn't taken.
+        .defersSystemGestures(on: .bottom)
         .sheet(isPresented: $showingContents) {
             ContentsList(reader: reader) { showingContents = false }
                 .presentationDetents([.medium, .large])

@@ -184,7 +184,8 @@ final class ReaderModel {
 
     func go(_ spineIndex: Int, _ progression: Double, anchor: String?) {
         moved = true
-        if spineIndex == web.spineIndex {
+        // A chapter still opening can't be moved within: open it again at the new place.
+        if spineIndex == web.spineIndex, chapterShown {
             if let anchor { web.anchor(anchor) } else { web.goTo(progression) }
             return
         }
@@ -219,6 +220,54 @@ final class ReaderModel {
     func seek(_ total: Double) {
         guard let (index, progression) = epub?.locate(total) else { return }
         jump(index, progression, anchor: nil)
+    }
+
+    // ------------------------------------------------------------------ scrubbing, live
+
+    @ObservationIgnored private var scrubbingFrom: ReturnPoint?
+    @ObservationIgnored private var previewing: Task<Void, Never>?
+
+    /// The scrubber is held: the book will follow the finger from here.
+    func beginScrub() {
+        scrubbingFrom = ReturnPoint(spineIndex: place.spineIndex, progression: place.progression, total: totalProgression)
+    }
+
+    /// Shows the page at `total` while the finger is still down. Within the chapter on
+    /// screen that is instant; another chapter opens once the finger pauses on it, so
+    /// sweeping across the book doesn't open every chapter on the way.
+    func preview(_ total: Double) {
+        guard scrubbingFrom != nil, let (index, progression) = epub?.locate(total) else { return }
+        previewing?.cancel()
+        previewing = nil
+        if index == web.spineIndex, chapterShown {
+            go(index, progression, anchor: nil)
+            return
+        }
+        previewing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self, !Task.isCancelled else { return }
+            go(index, progression, anchor: nil)
+        }
+    }
+
+    /// The finger lifted (or the system took the touch) at `total`, or nil to put the book
+    /// back where it was.
+    func endScrub(at total: Double?) {
+        previewing?.cancel()
+        previewing = nil
+        guard let from = scrubbingFrom else { return }
+        scrubbingFrom = nil
+        guard let total, abs(total - from.total) > 0.0005, let (index, progression) = epub?.locate(total) else {
+            // Back to where it was: no jump happened.
+            if place.spineIndex != from.spineIndex || abs(place.progression - from.progression) > 0.0001 {
+                go(from.spineIndex, from.progression, anchor: nil)
+            }
+            return
+        }
+        // The way back is to where the scrub began, not where the preview last was.
+        turnsSinceJump = 0
+        if returnPoint == nil { withAnimation(.smooth) { returnPoint = from } }
+        go(index, progression, anchor: nil)
     }
 
     func acceptOffer() {

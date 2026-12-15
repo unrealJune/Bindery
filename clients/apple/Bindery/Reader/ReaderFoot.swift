@@ -71,6 +71,13 @@ struct ReaderFoot: View {
         .padding(.horizontal, 14)
         .animation(.smooth(duration: 0.25), value: reader.chromeShown)
         .animation(.smooth(duration: 0.28), value: expanded)
+        .onChange(of: touching) { _, down in
+            // A touch the system took away: land where the finger was.
+            if !down, scrub != nil {
+                land()
+                held = false
+            }
+        }
         .animation(.smooth(duration: 0.28), value: reader.returnPoint)
         .sensoryFeedback(.impact(weight: .light), trigger: held) { _, now in now }
         .sensoryFeedback(.selection, trigger: chapterTick)
@@ -135,13 +142,13 @@ struct ReaderFoot: View {
     private var holdThenScrub: some Gesture {
         LongPressGesture(minimumDuration: 0.3)
             .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($touching) { _, touching, _ in touching = true }
             .onChanged { value in
                 switch value {
                 case .second(true, let drag):
                     if !held {
                         held = true
-                        scrubStart = reader.totalProgression
-                        scrub = scrubStart
+                        start()
                     }
                     if let drag { follow(drag.translation.width) }
                 default: break
@@ -152,6 +159,11 @@ struct ReaderFoot: View {
                 held = false
             }
     }
+
+    /// True while a finger is on the foot. SwiftUI resets it even when the touch is
+    /// cancelled rather than ended (the system's own swipe along the bottom edge takes
+    /// it), when `onEnded` never runs; the scrub must still land then.
+    @GestureState private var touching = false
 
     // ------------------------------------------------------------------ scrubbing
 
@@ -186,11 +198,9 @@ struct ReaderFoot: View {
             .contentShape(.rect)
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, touching, _ in touching = true }
                     .onChanged { drag in
-                        if scrub == nil {
-                            scrubStart = reader.totalProgression
-                            scrub = scrubStart
-                        }
+                        if scrub == nil { start() }
                         follow(drag.translation.width)
                     }
                     .onEnded { _ in land() }
@@ -216,6 +226,13 @@ struct ReaderFoot: View {
             chapterTick.toggle()
         }
         scrub = next
+        reader.preview(next)
+    }
+
+    private func start() {
+        scrubStart = reader.totalProgression
+        scrub = scrubStart
+        reader.beginScrub()
     }
 
     @State private var chapterTick = false
@@ -223,7 +240,7 @@ struct ReaderFoot: View {
     private func land() {
         guard let target = scrub else { return }
         scrub = nil
-        if abs(target - reader.totalProgression) > 0.0005 { reader.seek(target) }
+        reader.endScrub(at: target)
     }
 
     private func adjust(_ direction: AccessibilityAdjustmentDirection) {
