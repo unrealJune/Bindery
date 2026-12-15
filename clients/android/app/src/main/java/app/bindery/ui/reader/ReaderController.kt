@@ -102,9 +102,13 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         webViewClient = Client()
     }
 
-    fun load(index: Int, progression: Double, anchor: String? = null, mark: String? = null) {
+    /** A search match to select when the chapter loading now is ready. */
+    private var pendingFind: Find? = null
+
+    fun load(index: Int, progression: Double, anchor: String? = null, mark: String? = null, find: Find? = null) {
         val item = epub.spine.getOrNull(index) ?: return
         spineIndex = index
+        pendingFind = find
         loadedMarks = marks[index]
         initial = buildJsonObject {
             put("settings", settings)
@@ -153,6 +157,15 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         }
     }
 
+    fun find(find: Find) =
+        js("window.Bindery && Bindery.find(${JsonPrimitive(find.query)}, ${find.occurrence}, ${find.fallback.coerceIn(0.0, 1.0)})")
+
+    private fun runPendingFind() {
+        val find = pendingFind ?: return
+        pendingFind = null
+        find(find)
+    }
+
     fun destroy() {
         destroyed = true
         main.removeCallbacksAndMessages(null)
@@ -172,6 +185,7 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     internal fun postReady() = post {
         val current = marks[spineIndex]
         if (current != loadedMarks) js("window.Bindery && Bindery.marks(${current ?: NO_MARKS})")
+        runPendingFind()
     }
 
     internal fun postProgress(progression: Double, page: Int, pages: Int, byReader: Boolean) {

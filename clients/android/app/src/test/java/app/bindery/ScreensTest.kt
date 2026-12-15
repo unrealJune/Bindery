@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
@@ -28,6 +29,7 @@ import app.bindery.ui.reader.HighlightEditor
 import app.bindery.ui.reader.HighlightList
 import app.bindery.ui.reader.PlacedHighlight
 import app.bindery.ui.reader.ReaderChrome
+import app.bindery.ui.reader.ReaderFoot
 import app.bindery.ui.reader.TextSettings
 import app.bindery.ui.settings.SettingsContent
 import app.bindery.ui.theme.BinderyTheme
@@ -108,8 +110,28 @@ class ScreensTest {
                 style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 28.dp, vertical = 150.dp),
             )
             ReaderChrome(
-                true, "The Lanterns of Saltmarsh", "Chapter 132: The Last Lamp", 0.62, true, true, { "Chapter 132: The Last Lamp" },
-                "Kobo is at 71%", {}, {}, {}, {}, {}, {}, {},
+                true, "The Lanterns of Saltmarsh", "Chapter 132: The Last Lamp", true, true,
+                "Kobo is at 71%", {}, {}, {}, {}, {}, {},
+            )
+            ReaderFoot(
+                total = 0.62, page = 3, pages = 9, paged = true,
+                color = MaterialTheme.colorScheme.onSurface, link = MaterialTheme.colorScheme.primary,
+                returnTo = 0.18, chapterAt = { "Chapter 132" },
+                onTap = {}, onBack = {}, onScrubStart = {}, onScrub = {}, onScrubEnd = {}, onSeek = {},
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+            )
+        }
+    }
+
+    /** The quiet foot alone, as it sits under the text while reading. */
+    @Test fun readerFoot() = once("reader-foot", false) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            ReaderFoot(
+                total = 0.62, page = 3, pages = 9, paged = true,
+                color = MaterialTheme.colorScheme.onSurface, link = MaterialTheme.colorScheme.primary,
+                returnTo = 0.18, chapterAt = { "Chapter 132" },
+                onTap = {}, onBack = {}, onScrubStart = {}, onScrub = {}, onScrubEnd = {}, onSeek = {},
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
             )
         }
     }

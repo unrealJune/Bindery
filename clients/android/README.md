@@ -27,8 +27,11 @@ the web interface — so the same contract can carry a client on any other platf
   listed beside the contents, kept offline, and shared with the person's other devices. A
   passage the author has since rewritten is still listed, marked as no longer in the book.
 - **Reads well.** Paginated or scrolling; themes including one that follows the system's
-  dynamic colour; typeface, size, line spacing, margins, justification; table of contents;
-  a whole-book scrubber; volume-key page turns; keep-screen-on.
+  dynamic colour; typeface, size, bold text, line, character, word and paragraph spacing,
+  first-line indent, margins, justification and hyphenation, each with a way back to the
+  book's own; nested contents and a search of the whole book; a quiet page count you can
+  hold and slide through the book, with a way back to where you were; volume-key page
+  turns; keep-screen-on.
 
 It reads EPUB 2 and 3. It does not read PDF, CBZ, or anything else, on purpose.
 
