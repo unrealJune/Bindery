@@ -10,26 +10,32 @@ import UIKit
 /// the same in the hand.
 ///
 /// A curl turns views, and a chapter is one web view, so the pages it turns are
-/// photographs. The live web view lies over the curl, on the page at rest, so text can be
+/// photographs. The live web view lies over the paper, on the page at rest, so text can be
 /// selected and links followed; it never moves between pages, which would make WebKit
-/// re-host it on every turn. When a finger starts a turn the web view hides, showing the
-/// photograph under it; when the paper lands it is told which page it is on and shows
-/// again. The pages either side are photographed ahead of time, under a photograph of the
-/// page itself so nothing seems to move.
+/// re-host it on every turn. When a turn really begins the paper is lifted over the web
+/// view, and when it lands the web view is told which page it is on and the paper goes
+/// back under. The web view is never hidden: a hidden one takes no taps and draws no
+/// frames, and the system can take a finger away without saying so, which once left a page
+/// that heard nothing until the next turn.
+///
+/// The pages either side are photographed ahead of time, under a photograph of the page
+/// itself so nothing seems to move. At either end of a chapter the page beyond is in
+/// another document, so a second web view (the scout) opens that chapter out of sight and
+/// photographs it.
 ///
 /// The curl's own pan gesture is moved from the page view controller to the view holding
 /// both, so it hears touches that land on the web view.
 ///
-/// Turning past the end of a chapter curls onto a blank sheet of paper, which the next
-/// chapter is drawn onto as it opens.
+/// This holds the web view in every mode, with the curl switched off for slide and scroll,
+/// so that changing how pages turn moves and redraws nothing.
 @MainActor
 final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
     let controller: UIPageViewController
-    /// The page view controller's view, the live page over it, and a lid over that.
     let host = Host()
     private let web: ReaderWeb
     private weak var reader: ReaderModel?
 
+    private var enabled = false
     private var paper = UIColor.systemBackground
     /// Photographs of this chapter's pages as they are laid out now, by page.
     private var photos: [Int: UIImage] = [:]
@@ -38,6 +44,9 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
     /// The sheets the curl holds, to give them their photograph when it arrives.
     private let sheets = NSHashTable<Sheet>.weakObjects()
     private var turning = false
+    /// Counts landings. A photograph begun before one is of a page that has since moved.
+    private var landings = 0
+    private var pans: [UIGestureRecognizer] = []
 
     init(web: ReaderWeb, reader: ReaderModel) {
         self.web = web
@@ -49,51 +58,58 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         current = Sheet(page: 0, chapter: 0)
         super.init()
 
-        // Single-sided: the back of a turning page is its own front seen through the paper,
-        // which is what Books shows.
-        controller.isDoubleSided = false
+        // The backs of pages are ours (`Back`): the one UIKit makes is washed with white,
+        // which glares on a dark page.
+        controller.isDoubleSided = true
         controller.dataSource = self
         controller.delegate = self
         controller.view.backgroundColor = .clear
+        // Touches are the live page's, even while paper lies over it.
+        controller.view.isUserInteractionEnabled = false
         host.curl = self
         for recognizer in controller.gestureRecognizers {
             if recognizer is UITapGestureRecognizer {
                 // Taps belong to the page: links, the edges (which ask for a turn), the middle.
                 recognizer.isEnabled = false
             } else {
-                recognizer.addTarget(self, action: #selector(panned(_:)))
                 // Over the web view too, not only the page view controller's own view.
                 host.view.addGestureRecognizer(recognizer)
+                recognizer.isEnabled = false
+                pans.append(recognizer)
             }
         }
         sheets.add(current)
         controller.setViewControllers([current], direction: .forward, animated: false)
+        host.hold(web.webView)
     }
 
-    /// Takes the web view over the curl. Called whenever the curl is put on screen, since
-    /// the slide and scroll modes hold the web view themselves.
-    func attach() {
-        host.hold(web.webView)
-        web.webView.isHidden = false
-        // The reader may have moved while the curl was off screen: catch up and photograph.
-        photosOf = ""
-        placeChanged()
+    /// Whether pages curl, or the web view turns its own.
+    func enable(_ on: Bool) {
+        guard on != enabled else { return }
+        enabled = on
+        for pan in pans { pan.isEnabled = on }
+        if on { placeChanged() } else if host.raised, !turning { uncover() }
     }
 
     func setPaper(_ color: UIColor) {
+        guard color != paper else { return }
         paper = color
         for sheet in sheets.allObjects { sheet.paper = color }
     }
 
     // ------------------------------------------------------------------ the page at rest
 
+    private var layoutKey: String {
+        let size = host.view.bounds.size
+        return "\(web.layoutSignature)|\(Int(size.width))x\(Int(size.height))"
+    }
+
     /// The reader is somewhere new, or the page was laid out again: photograph it and its
     /// neighbours, if they are not photographed already.
     func placeChanged() {
-        guard let reader, !turning else { return }
+        guard enabled, let reader, !turning else { return }
         let place = reader.place
-        let size = host.view.bounds.size
-        let key = "\(place.spineIndex)|\(place.pages)|\(web.layoutSignature)|\(Int(size.width))x\(Int(size.height))"
+        let key = "\(place.spineIndex)|\(place.pages)|\(layoutKey)"
         if key != photosOf {
             photos = [:]
             photosOf = key
@@ -101,7 +117,13 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         if current.page != place.page || current.chapter != place.spineIndex {
             current.page = place.page
             current.chapter = place.spineIndex
-            current.photo = photos[place.page]
+            // Paper still lying over a chapter that is opening keeps what it shows.
+            if !host.raised { current.photo = photos[place.page] }
+        }
+        if host.raised {
+            // It comes back here once the paper is out of the way.
+            if reader.chapterShown { uncover() }
+            return
         }
         prepare()
     }
@@ -128,46 +150,42 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
                 await self?.photograph()
             } while self?.again == true
             self?.photographing = false
+            self?.sendScout()
         }
     }
 
     private var photographing = false
     private var again = false
 
+    /// Goes on while paper is turning, which hides the live page as well as a lid does: a
+    /// page turned to before it was photographed is drawn onto the paper as it moves.
     private func photograph() async {
-        guard let reader, reader.chapterShown, !turning, !web.webView.isHidden else { return }
+        // Not between a landing and the live page being shown: that page must not be peeking.
+        guard enabled, let reader, reader.chapterShown, turning || !host.raised else { return }
         let place = reader.place
+        let key = photosOf
+        let landing = landings
+        func still() -> Bool { enabled && landing == landings && key == photosOf && reader.place == place && reader.chapterShown }
+
         if photos[place.page] == nil {
-            guard let photo = await web.snapshot(), reader.place == place, !turning, !web.webView.isHidden else { return }
+            await web.drawn() // with any highlight just sent to it
+            guard still(), let photo = await web.snapshot(), still() else { return }
             keep(photo, place.page)
         }
         // Two pages each way, nearest first, so quick turns find their pages ready.
         for neighbour in [place.page + 1, place.page - 1, place.page + 2, place.page - 2]
         where (0..<place.pages).contains(neighbour) && photos[neighbour] == nil {
-            guard !again, !turning, reader.place == place, !web.webView.isHidden, let own = photos[place.page] else { return }
+            guard !again, still(), let own = photos[place.page] else { return }
             // The page itself, laid over the web view while it shows a neighbour.
             host.cover(own)
             await web.peek(neighbour)
-            let image = turning ? nil : await web.snapshot()
-            // A turn that began meanwhile puts the page where it lands; otherwise put it back.
-            if !turning {
-                await web.turnTo(place.page)
-                host.cover(nil)
-            }
-            if let image, !turning { keep(image, neighbour) }
-        }
-    }
-
-    /// Shows the live page again, once it is on the page the curl shows.
-    private func reveal() {
-        let page = current.page
-        Task { [weak self] in
-            guard let self else { return }
-            await web.turnTo(page)
-            guard !turning else { return }
+            let image = still() ? await web.snapshot() : nil
+            // A turn that landed meanwhile has put the page where it belongs already.
+            guard landing == landings else { return }
+            await web.turnTo(reader.place.page)
+            guard landing == landings else { return }
             host.cover(nil)
-            web.webView.isHidden = false
-            prepare()
+            if let image, still() { keep(image, neighbour) }
         }
     }
 
@@ -175,32 +193,83 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         photos[page] = photo
         // Pages further than two turns away are photographed again when they are near.
         if let reader { photos = photos.filter { abs($0.key - reader.place.page) <= 2 } }
-        for sheet in sheets.allObjects where sheet.page == page && sheet.chapter == reader?.place.spineIndex {
+        for sheet in sheets.allObjects where sheet.page == page && sheet.chapter == reader?.place.spineIndex && sheet.crossing == nil {
             sheet.photo = photo
         }
+    }
+
+    // ------------------------------------------------------------------ the next chapter over
+
+    /// The near page of the chapters either side, by chapter, and what they were drawn with.
+    private var beyond: [Int: (key: String, photo: UIImage)] = [:]
+    private var scout: ReaderWeb?
+    private var scouting = false
+
+    private func beyondKey(_ chapter: Int) -> String { "\(layoutKey)|\(web.marksKey(chapter))" }
+
+    private func photoBeyond(_ chapter: Int) -> UIImage? {
+        beyond[chapter].flatMap { $0.key == beyondKey(chapter) ? $0.photo : nil }
+    }
+
+    /// Near the end (or the start) of a chapter, photographs the page across it.
+    private func sendScout() {
+        guard enabled, !scouting, let reader, reader.chapterShown, let epub = reader.epub else { return }
+        let place = reader.place
+        beyond = beyond.filter { abs($0.key - place.spineIndex) <= 1 }
+        var wanted: [(chapter: Int, progression: Double)] = []
+        if place.page >= place.pages - 2 { wanted.append((place.spineIndex + 1, 0)) }
+        if place.page <= 1 { wanted.append((place.spineIndex - 1, 1)) }
+        guard let next = wanted.first(where: { epub.spine.indices.contains($0.chapter) && photoBeyond($0.chapter) == nil }) else { return }
+
+        scouting = true
+        let key = beyondKey(next.chapter)
+        let scout = scout ?? ReaderWeb()
+        self.scout = scout
+        host.hide(scout.webView)
+        Task { [weak self] in
+            let photo = await scout.photograph(next.chapter, progression: next.progression, like: self?.web)
+            guard let self else { return }
+            scouting = false
+            guard let photo else { return }
+            beyond[next.chapter] = (key, photo)
+            for sheet in sheets.allObjects where sheet.chapter == next.chapter && sheet.crossing != nil && sheet !== current {
+                sheet.photo = photoBeyond(next.chapter)
+            }
+            sendScout()
+        }
+    }
+
+    func close() {
+        enabled = false
+        scout?.close()
+        scout = nil
     }
 
     // ------------------------------------------------------------------ turning
 
     /// Turns a page by one, as a tap at the edge or a key asks.
     func turn(_ direction: Int) {
-        guard !turning else { return }
-        let next = direction > 0 ? pageViewController(controller, viewControllerAfter: current) : pageViewController(controller, viewControllerBefore: current)
-        guard let sheet = next as? Sheet else {
-            web.webView.isHidden = false
-            return
-        }
+        guard enabled, !turning, let target = neighbour(direction, of: current) else { return }
         turning = true
-        controller.setViewControllers([sheet], direction: direction > 0 ? .forward : .reverse, animated: true) { [weak self] done in
-            self?.landed(on: done ? sheet : nil)
+        let from = current
+        Task { [weak self] in
+            // The page is usually photographed by now. If not, it is about to be.
+            for _ in 0..<20 where target.photo == nil { try? await Task.sleep(for: .milliseconds(15)) }
+            guard let self else { return }
+            host.raise(true)
+            controller.setViewControllers(
+                [target, Back(of: direction > 0 ? from : target, following: direction > 0 ? target : from)],
+                direction: direction > 0 ? .forward : .reverse, animated: true
+            ) { [weak self] _ in self?.landed() }
         }
     }
 
-    private func sheet(_ offset: Int, from sheet: UIViewController) -> UIViewController? {
+    /// The page before or after a sheet, or nil when there is none, or none to turn from yet.
+    private func neighbour(_ offset: Int, of from: Sheet) -> Sheet? {
         // Nothing turns while a chapter is opening: there is no page yet to turn from.
         // Nor before the page itself is photographed (a moment after it is drawn): the
         // curl would lift blank paper.
-        guard let from = sheet as? Sheet, let reader, reader.chapterShown, current.photo != nil, let epub = reader.epub else {
+        guard let reader, reader.chapterShown, !host.raised || turning, current.photo != nil, let epub = reader.epub else {
             prepare()
             return nil
         }
@@ -209,67 +278,74 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         if from.chapter == reader.place.spineIndex, (0..<reader.place.pages).contains(page) {
             made = Sheet(page: page, chapter: from.chapter)
             made.photo = photos[page]
-        } else if epub.spine.indices.contains(from.chapter + offset) {
-            // Into the next or previous chapter: blank paper, until it opens.
+        } else if from.chapter == reader.place.spineIndex, epub.spine.indices.contains(from.chapter + offset) {
             made = Sheet(page: 0, chapter: from.chapter + offset, crossing: offset)
+            made.photo = photoBeyond(made.chapter)
         } else {
             return nil
         }
         made.paper = paper
         sheets.add(made)
-        // The photograph of this page takes the live one's place while the paper moves.
-        web.webView.isHidden = true
-        host.cover(nil)
         return made
     }
 
-    func pageViewController(_ controller: UIPageViewController, viewControllerBefore sheet: UIViewController) -> UIViewController? {
-        self.sheet(-1, from: sheet)
+    // Asked as a finger goes down, whether or not a turn follows: change nothing here.
+
+    func pageViewController(_ controller: UIPageViewController, viewControllerBefore shown: UIViewController) -> UIViewController? {
+        if let back = shown as? Back { return back.front }
+        guard let sheet = shown as? Sheet, let previous = neighbour(-1, of: sheet) else { return nil }
+        return Back(of: previous, following: sheet)
     }
 
-    func pageViewController(_ controller: UIPageViewController, viewControllerAfter sheet: UIViewController) -> UIViewController? {
-        self.sheet(1, from: sheet)
+    func pageViewController(_ controller: UIPageViewController, viewControllerAfter shown: UIViewController) -> UIViewController? {
+        if let back = shown as? Back { return back.following }
+        guard let sheet = shown as? Sheet, let next = neighbour(1, of: sheet) else { return nil }
+        return Back(of: sheet, following: next)
     }
 
     func pageViewController(_ controller: UIPageViewController, willTransitionTo pending: [UIViewController]) {
         turning = true
+        host.raise(true)
     }
 
     func pageViewController(_ controller: UIPageViewController, didFinishAnimating finished: Bool, previousViewControllers: [UIViewController], transitionCompleted completed: Bool) {
-        landed(on: completed ? controller.viewControllers?.first as? Sheet : nil)
+        landed()
     }
 
-    /// A finger let go before a turn began: the page never left.
-    @objc private func panned(_ recognizer: UIGestureRecognizer) {
-        guard recognizer.state == .ended || recognizer.state == .cancelled || recognizer.state == .failed else { return }
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(50))
-            guard let self, !turning, web.webView.isHidden else { return }
-            reveal()
-        }
-    }
-
-    private func landed(on sheet: Sheet?) {
-        guard let sheet, sheet !== current, let reader else {
-            turning = false
-            reveal()
+    /// The paper is still. What it shows is asked of the curl itself: a turn the system cut
+    /// short (the app left the screen) says it did not finish, and may have turned anyway.
+    private func landed() {
+        turning = false
+        landings += 1
+        guard let sheet = controller.viewControllers?.lazy.compactMap({ $0 as? Sheet }).first, let reader else {
+            uncover()
             return
         }
+        let moved = sheet !== current
         current = sheet
-        // Until it is on the right page the live view stays hidden over the photograph.
-
-        if let crossing = sheet.crossing {
-            turning = false
+        if moved, let crossing = sheet.crossing {
+            // The paper stays over the page, showing the chapter's photograph, while the
+            // chapter itself opens under it; `placeChanged` takes it away.
+            reader.paperShown = sheet.photo != nil
+            if sheet.photo == nil { host.raise(false) }
             reader.chapter(crossing, landing: crossing < 0 ? 1 : 0)
-            web.webView.isHidden = false
             return
         }
-        Task { @MainActor [weak self] in
+        uncover()
+    }
+
+    /// Puts the paper back under the live page, once that is drawn on the page the paper shows.
+    private func uncover() {
+        let page = current.page
+        let landing = landings
+        Task { [weak self] in
             guard let self else { return }
-            await web.turnTo(sheet.page)
-            turning = false
+            await web.turnTo(page)
+            guard !turning, landing == landings else { return }
             host.cover(nil)
-            web.webView.isHidden = false
+            host.raise(false)
+            reader?.paperShown = false
+            current.photo = photos[current.page] ?? current.photo
             placeChanged()
         }
     }
@@ -281,8 +357,19 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         var chapter: Int
         /// Set on a sheet that is the edge of the next (+1) or previous (-1) chapter.
         let crossing: Int?
-        var photo: UIImage? { didSet { image.image = photo } }
-        var paper: UIColor = .systemBackground { didSet { view.backgroundColor = paper } }
+        var photo: UIImage? {
+            didSet {
+                image.image = photo
+                back?.show(photo)
+            }
+        }
+        var paper: UIColor = .systemBackground {
+            didSet {
+                view.backgroundColor = paper
+                back?.view.backgroundColor = paper
+            }
+        }
+        fileprivate weak var back: Back?
 
         private let image = UIImageView()
 
@@ -295,25 +382,55 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
 
         required init?(coder: NSCoder) { fatalError("not from a storyboard") }
 
-        override func loadView() {
-            let view = UIView()
-            view.backgroundColor = paper
-            view.clipsToBounds = true
-            image.frame = view.bounds
-            image.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            image.contentMode = .scaleToFill
-            view.addSubview(image)
-            self.view = view
+        override func loadView() { view = PageCurl.sheetView(image, paper) }
+    }
+
+    /// The back of a sheet: the same paper, with its print showing faintly through.
+    final class Back: UIViewController {
+        let front: Sheet
+        /// The page that follows, for when the curl asks what comes after this one.
+        let following: Sheet
+        private let image = UIImageView()
+
+        init(of front: Sheet, following: Sheet) {
+            self.front = front
+            self.following = following
+            super.init(nibName: nil, bundle: nil)
+            front.back = self
         }
 
+        required init?(coder: NSCoder) { fatalError("not from a storyboard") }
+
+        override func loadView() {
+            view = PageCurl.sheetView(image, front.paper)
+            image.alpha = 0.12
+            image.transform = CGAffineTransform(scaleX: -1, y: 1)
+            image.image = front.photo
+        }
+
+        func show(_ photo: UIImage?) { image.image = photo }
+    }
+
+    private static func sheetView(_ image: UIImageView, _ paper: UIColor) -> UIView {
+        let view = UIView()
+        view.backgroundColor = paper
+        view.clipsToBounds = true
+        image.frame = view.bounds
+        image.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        image.contentMode = .scaleToFill
+        view.addSubview(image)
+        return view
     }
 
     // ------------------------------------------------------------------ the view holding it all
 
-    /// The curl, the live page over it, and a lid over that for while the page peeks.
+    /// The paper, the live page over it, and a lid over that for while the page peeks.
     final class Host: UIViewController {
         weak var curl: PageCurl?
         private let lid = UIImageView()
+        /// Whether the paper lies over the live page: while it turns, and until the page
+        /// under it is ready to be seen.
+        private(set) var raised = false
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -335,33 +452,46 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
 
         func hold(_ web: UIView) {
             loadViewIfNeeded()
-            web.removeFromSuperview()
             web.frame = view.bounds
             web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.insertSubview(web, belowSubview: lid)
         }
 
+        /// Puts a web view at the very bottom: on screen, so it draws, but never seen.
+        func hide(_ web: UIView) {
+            guard web.superview !== view else { return }
+            web.frame = view.bounds
+            web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            web.isUserInteractionEnabled = false
+            web.accessibilityElementsHidden = true
+            view.insertSubview(web, at: 0)
+        }
+
+        func raise(_ up: Bool) {
+            guard up != raised, let paper = curl?.controller.view else { return }
+            raised = up
+            paper.layer.zPosition = up ? 1 : 0
+        }
+
         /// Lays a photograph over the live page, or takes it away.
         func cover(_ photo: UIImage?) {
-            loadViewIfNeeded()
             lid.image = photo
             lid.isHidden = photo == nil
         }
     }
 }
 
-struct PageCurlView: UIViewControllerRepresentable {
+/// The book's pages on iOS, however they turn.
+struct PagesView: UIViewControllerRepresentable {
     let curl: PageCurl
     let paper: Color
+    let curls: Bool
 
-    func makeUIViewController(context: Context) -> PageCurl.Host {
-        curl.setPaper(UIColor(paper))
-        curl.attach()
-        return curl.host
-    }
+    func makeUIViewController(context: Context) -> PageCurl.Host { curl.host }
 
     func updateUIViewController(_ host: PageCurl.Host, context: Context) {
         curl.setPaper(UIColor(paper))
+        curl.enable(curls)
     }
 }
 #endif

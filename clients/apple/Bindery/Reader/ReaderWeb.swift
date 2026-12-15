@@ -255,8 +255,41 @@ final class ReaderWeb: NSObject {
     }
     #endif
 
-    /// Changes whenever a page would be laid out differently.
-    var layoutSignature: String { Self.json(settings) }
+    /// Changes whenever a page would be laid out differently. Which way pages turn is not
+    /// part of that: a page that curls is the page that slides.
+    var layoutSignature: String { Self.json(settings.filter { $0.key != "curl" }) }
+
+    /// Changes whenever a chapter's highlights would be drawn differently.
+    func marksKey(_ index: Int) -> String { marks[index] ?? "[]" }
+
+    #if os(iOS)
+    /// Opens a chapter as `other` would show it, and returns a photograph of the page there.
+    /// Nil if it did not open in good time.
+    func photograph(_ index: Int, progression: Double, like other: ReaderWeb?) async -> UIImage? {
+        guard let other else { return nil }
+        epub = other.epub
+        settings = other.settings
+        marks = other.marks
+        webView.backgroundColor = other.webView.backgroundColor
+        webView.scrollView.backgroundColor = other.webView.backgroundColor
+        webView.scrollView.isScrollEnabled = false
+        webView.underPageBackgroundColor = other.webView.backgroundColor
+
+        var opened = false
+        events.ready = { opened = true }
+        load(index, progression: progression)
+        for _ in 0..<150 where !opened { try? await Task.sleep(for: .milliseconds(20)) }
+        events.ready = {}
+        guard opened else { return nil }
+        await drawn()
+        return await snapshot()
+    }
+    #endif
+
+    /// Returns once what the page shows now has been drawn.
+    func drawn() async {
+        await painted { "requestAnimationFrame(function () { requestAnimationFrame(function () { BinderyHost.painted(\($0)); }); })" }
+    }
 
     func next() { run("window.Bindery && Bindery.next()") }
     func previous() { run("window.Bindery && Bindery.previous()") }
@@ -267,8 +300,9 @@ final class ReaderWeb: NSObject {
         webView.evaluateJavaScript(script + "; void 0", completionHandler: nil)
     }
 
+    /// Keys in order, so the same settings always read the same: these are compared.
     private static func json(_ value: [String: Any]) -> String {
-        (try? JSONSerialization.data(withJSONObject: value)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        (try? JSONSerialization.data(withJSONObject: value, options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
     /// A string as a JavaScript string literal.
@@ -392,18 +426,7 @@ final class ReaderWeb: NSObject {
     }
 }
 
-#if os(iOS)
-struct ReaderWebView: UIViewRepresentable {
-    let web: ReaderWeb
-    func makeUIView(context: Context) -> WKWebView {
-        // The curl may have had it, hidden for a turn.
-        web.webView.removeFromSuperview()
-        web.webView.isHidden = false
-        return web.webView
-    }
-    func updateUIView(_ view: WKWebView, context: Context) {}
-}
-#else
+#if os(macOS)
 struct ReaderWebView: NSViewRepresentable {
     let web: ReaderWeb
     func makeNSView(context: Context) -> WKWebView { web.webView }
