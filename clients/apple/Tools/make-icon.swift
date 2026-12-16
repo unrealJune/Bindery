@@ -255,7 +255,8 @@ func pathData(_ rects: [CGRect]) -> String {
 }
 
 func vector(_ name: String, _ paths: [(color: String, data: String)]) throws {
-    let body = paths.map { "    <path\n        android:fillColor=\"\($0.color)\"\n        android:pathData=\"\($0.data)\" />\n" }.joined()
+    // A ramp color no dot landed on has no path. Android throws on an empty one, and the whole icon with it.
+    let body = paths.filter { !$0.data.isEmpty }.map { "    <path\n        android:fillColor=\"\($0.color)\"\n        android:pathData=\"\($0.data)\" />\n" }.joined()
     let xml = """
     <?xml version="1.0" encoding="utf-8"?>
     <!-- Written by clients/apple/Tools/make-icon.swift; change the pattern there. -->
