@@ -52,8 +52,14 @@ data class Selection(val text: String, val before: String? = null, val after: St
 
 /** Called by name from reader.js; every method arrives on a WebView thread. */
 class ReaderBridge(private val controller: ReaderController) {
-    @JavascriptInterface fun initial(): String = controller.initial
-    @JavascriptInterface fun ready() = controller.postReady()
+    /** Which load the page talking now came from. One being replaced can still have things to say. */
+    private var serial = 0
+
+    @JavascriptInterface fun initial(): String {
+        serial = controller.serial
+        return controller.initial
+    }
+    @JavascriptInterface fun ready() = controller.postReady(serial)
     @JavascriptInterface fun tap() = controller.post { it.onTap() }
     @JavascriptInterface fun edge(direction: Int) = controller.post { it.onEdge(direction) }
     @JavascriptInterface fun unrolled(on: Boolean) = controller.post { it.onUnrolled(on) }
@@ -62,7 +68,7 @@ class ReaderBridge(private val controller: ReaderController) {
 
     @JavascriptInterface
     fun progress(progression: Double, page: Int, pages: Int, byReader: Boolean) =
-        controller.postProgress(progression, page, pages, byReader)
+        controller.postProgress(serial, progression, page, pages, byReader)
 }
 
 /**
@@ -84,6 +90,10 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     private var loadedMarks: JsonArray? = null
 
     @Volatile var initial: String = "{}"
+        private set
+
+    /** Counts the chapters opened. */
+    @Volatile var serial = 0
         private set
 
     var spineIndex: Int = -1
@@ -111,11 +121,18 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     /** A search match to select when the chapter loading now is ready. */
     private var pendingFind: Find? = null
 
+    /** The chapter is laid out and takes commands; before that they would be lost. */
+    private var ready = false
+    /** Where to be in the chapter loading now, when that changed after it was asked for. */
+    private var pendingGoTo: Double? = null
+
     fun load(index: Int, progression: Double, anchor: String? = null, mark: String? = null, find: Find? = null) {
         val item = epub.spine.getOrNull(index) ?: return
         spineIndex = index
         events.onUnrolled(false)
         pendingFind = find
+        ready = false
+        pendingGoTo = null
         loadedMarks = marks[index]
         initial = buildJsonObject {
             put("settings", settings)
@@ -127,6 +144,7 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
             put("hasNext", index < epub.spine.lastIndex)
         }.toString()
 
+        serial++
         view.loadUrl(ORIGIN + BOOK + item.href.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") })
     }
 
@@ -139,7 +157,10 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
 
     fun next() = js("window.Bindery && Bindery.next()")
     fun previous() = js("window.Bindery && Bindery.previous()")
-    fun goTo(progression: Double) = js("window.Bindery && Bindery.goTo(${progression.coerceIn(0.0, 1.0)})")
+    fun goTo(progression: Double) {
+        if (!ready) pendingGoTo = progression
+        else js("window.Bindery && Bindery.goTo(${progression.coerceIn(0.0, 1.0)})")
+    }
     fun anchor(id: String) = js("window.Bindery && Bindery.anchor(${JsonPrimitive(id)})")
 
     /** To the page a highlight starts on, or to [fallback] when it is not in this chapter. */
@@ -189,15 +210,17 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
         main.post { if (!destroyed) block(events) }
     }
 
-    internal fun postReady() = post {
+    internal fun postReady(from: Int) = post {
+        if (from != serial) return@post
         val current = marks[spineIndex]
         if (current != loadedMarks) js("window.Bindery && Bindery.marks(${current ?: NO_MARKS})")
+        ready = true
+        pendingGoTo?.let { pendingGoTo = null; goTo(it) }
         runPendingFind()
     }
 
-    internal fun postProgress(progression: Double, page: Int, pages: Int, byReader: Boolean) {
-        val index = spineIndex
-        post { it.onProgress(index, progression, page, pages, byReader) }
+    internal fun postProgress(from: Int, progression: Double, page: Int, pages: Int, byReader: Boolean) {
+        post { if (from == serial) it.onProgress(spineIndex, progression, page, pages, byReader) }
     }
 
     internal fun postLink(url: String) = post { events ->

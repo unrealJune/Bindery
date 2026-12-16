@@ -270,10 +270,14 @@ final class ReaderModel {
 
     @ObservationIgnored private var scrubbingFrom: ReturnPoint?
     @ObservationIgnored private var previewing: Task<Void, Never>?
+    /// The book has followed the finger somewhere since it took hold.
+    @ObservationIgnored private var previewed = false
+    var scrubbing: Bool { scrubbingFrom != nil }
 
     /// The scrubber is held: the book will follow the finger from here.
     func beginScrub() {
         scrubbingFrom = ReturnPoint(spineIndex: place.spineIndex, progression: place.progression, total: totalProgression)
+        previewed = false
     }
 
     /// Shows the page at `total` while the finger is still down. Within the chapter on
@@ -284,12 +288,14 @@ final class ReaderModel {
         previewing?.cancel()
         previewing = nil
         if index == web.spineIndex, chapterShown {
+            previewed = true
             go(index, progression, anchor: nil)
             return
         }
         previewing = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(180))
+            try? await Task.sleep(for: .milliseconds(120))
             guard let self, !Task.isCancelled else { return }
+            previewed = true
             go(index, progression, anchor: nil)
         }
     }
@@ -303,14 +309,17 @@ final class ReaderModel {
         scrubbingFrom = nil
         guard let total, abs(total - from.total) > 0.0005, let (index, progression) = epub?.locate(total) else {
             // Back to where it was: no jump happened.
-            if place.spineIndex != from.spineIndex || abs(place.progression - from.progression) > 0.0001 {
-                go(from.spineIndex, from.progression, anchor: nil)
-            }
+            if previewed { go(from.spineIndex, from.progression, anchor: nil) }
+            #if os(iOS)
+            curlView?.placeChanged()
+            #endif
             return
         }
         // The way back is to where the scrub began, not where the preview last was.
         turnsSinceJump = 0
         if returnPoint == nil { withAnimation(.smooth) { returnPoint = from } }
+        // Already opening right there: let it.
+        if index == web.spineIndex, !chapterShown, place.progression == progression { return }
         go(index, progression, anchor: nil)
     }
 

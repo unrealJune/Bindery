@@ -34,7 +34,8 @@ the [Android reader](../android/README.md) does.
   including the ones Books offers; size, bold text, line, character, word and paragraph
   spacing, indent, margins, justification and hyphenation, each starting at the book's own;
   a nested table of contents and a search of the whole book; a quiet progress line that
-  grows into a scrubber when held, and a back button after any jump; arrow keys, space and
+  grows into a scrubber when held or slid along, clicking from step to step with the page
+  following, and a back button after any jump; arrow keys, space and
   the scroll wheel on a Mac.
 
 It reads EPUB 2 and 3, and nothing else, on purpose.

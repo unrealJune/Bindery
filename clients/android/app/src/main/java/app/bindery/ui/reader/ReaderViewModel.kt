@@ -101,6 +101,8 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
     private var turnsSinceJump = 0
     private var scrubbingFrom: ReturnPoint? = null
     private var previewing: Job? = null
+    /** The book has followed the finger somewhere since it took hold. */
+    private var previewed = false
     private var searching: Job? = null
 
     init {
@@ -218,6 +220,7 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
     fun beginScrub() {
         val here = _place.value
         val book = epub ?: return
+        previewed = false
         scrubbingFrom = ReturnPoint(here.spineIndex, here.progression, book.totalProgression(here.spineIndex, here.progression))
     }
 
@@ -230,12 +233,15 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         if (scrubbingFrom == null) return
         val (index, progression) = epub?.locate(total) ?: return
         previewing?.cancel()
-        if (index == _place.value.spineIndex) {
+        // The chapter asked for last, which may still be opening: it goes there once it is open.
+        if (index == (_jump.value?.spineIndex ?: _place.value.spineIndex)) {
+            previewed = true
             go(index, progression, null)
             return
         }
         previewing = viewModelScope.launch {
-            delay(180)
+            delay(120)
+            previewed = true
             go(index, progression, null)
         }
     }
@@ -247,10 +253,7 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         scrubbingFrom = null
         val located = total?.takeIf { kotlin.math.abs(it - from.total) > 0.0005 }?.let { epub?.locate(it) }
         if (located == null) {
-            val here = _place.value
-            if (here.spineIndex != from.spineIndex || kotlin.math.abs(here.progression - from.progression) > 0.0001) {
-                go(from.spineIndex, from.progression, null)
-            }
+            if (previewed) go(from.spineIndex, from.progression, null)
             return
         }
         turnsSinceJump = 0

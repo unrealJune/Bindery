@@ -116,7 +116,7 @@ class ScreensTest {
             ReaderFoot(
                 total = 0.62, page = 3, pages = 9, paged = true,
                 color = MaterialTheme.colorScheme.onSurface, link = MaterialTheme.colorScheme.primary,
-                returnTo = 0.18, chapterAt = { "Chapter 132" },
+                returnTo = 0.18, chapterAt = { "Chapter 132" }, chapters = emptyList(),
                 onTap = {}, onBack = {}, onScrubStart = {}, onScrub = {}, onScrubEnd = {}, onSeek = {},
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
             )
@@ -129,7 +129,7 @@ class ScreensTest {
             ReaderFoot(
                 total = 0.62, page = 3, pages = 9, paged = true,
                 color = MaterialTheme.colorScheme.onSurface, link = MaterialTheme.colorScheme.primary,
-                returnTo = 0.18, chapterAt = { "Chapter 132" },
+                returnTo = 0.18, chapterAt = { "Chapter 132" }, chapters = emptyList(),
                 onTap = {}, onBack = {}, onScrubStart = {}, onScrub = {}, onScrubEnd = {}, onSeek = {},
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
             )
