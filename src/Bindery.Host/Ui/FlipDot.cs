@@ -156,13 +156,56 @@ public static class FlipDot
         return new HtmlString(builder.Append("</div>").ToString());
     }
 
-    private static void AppendDot(StringBuilder builder, bool lit, int column, int row, int totalColumns)
+    /// <summary>
+    /// Bindery's mark: an open book, its right-hand page caught mid-flip. <c>#</c> is a lit dot,
+    /// <c>o</c> one half flipped, <c>c</c> the cover. The same pattern draws every app icon and
+    /// the favicon in <c>clients/apple/Tools/make-icon.swift</c>; change both together.
+    /// </summary>
+    private static readonly string[] BookPattern =
+    [
+        ".####.####.",
+        "c####.####c",
+        "c####.###oc",
+        "c####.##ooc",
+        "c####.#oooc",
+        "c####.ooooc",
+        "ccccc.ccccc",
+        "....ccc....",
+    ];
+
+    /// <summary>The wordmark's board, carrying the book.</summary>
+    /// <param name="label">What a screen reader should hear.</param>
+    public static IHtmlContent Book(string label)
+    {
+        var builder = new StringBuilder("<div class=\"flipdot flipdot-mark\" role=\"img\" aria-label=\"")
+            .Append(Encode(label))
+            .Append("\">");
+
+        for (var row = 0; row < BookPattern.Length; row++)
+        {
+            var dots = BookPattern[row];
+            builder.Append("<div class=\"flipdot-row\">");
+
+            for (var column = 0; column < dots.Length; column++)
+            {
+                var kind = dots[column] switch { 'c' => " cover", 'o' => " half", _ => null };
+                AppendDot(builder, dots[column] != '.', column, row, dots.Length, kind);
+            }
+
+            builder.Append("</div>");
+        }
+
+        return new HtmlString(builder.Append("</div>").ToString());
+    }
+
+    private static void AppendDot(
+        StringBuilder builder, bool lit, int column, int row, int totalColumns, string? kind = null)
     {
         builder.Append("<i class=\"fd");
 
         if (lit)
         {
-            builder.Append(" on g").Append(GradientBucket(column, row, totalColumns));
+            builder.Append(" on g").Append(GradientBucket(column, row, totalColumns)).Append(kind);
         }
 
         // Unlit dots sweep too: the board is a physical object whose every dot flips, and a

@@ -136,6 +136,7 @@
     --dot-4: light-dark(#143f55, #bfe8d9);
     --dot-5: light-dark(#17344a, #e0f0e8);
     --dot-6: light-dark(#1a2b3d, #f2f6f2);
+    --dot-cover: light-dark(#5f9fb5, #3a6f9e);
 
     /* The floating island — streetCryptid's chrome, and the mobile navigation. */
     --island: light-dark(rgba(255, 255, 255, 0.9), rgba(10, 20, 31, 0.9));
@@ -1023,7 +1024,8 @@ form > label {
     animation: flip var(--dur-flip) linear both;
 }
 
-.fd.on { background: var(--dot-3); }
+/* `:where` keeps this fallback from outranking the ramp classes below it. */
+.fd:where(.on) { background: var(--dot-3); }
 
 .g0 { background: var(--dot-0); }
 .g1 { background: var(--dot-1); }
@@ -1065,9 +1067,12 @@ form > label {
 .s22 { animation-delay: 638ms; }
 .s23 { animation-delay: 667ms; }
 
-.flipdot-sm { padding: 4px; gap: 1.5px; }
-.flipdot-sm .flipdot-row { gap: 1.5px; }
-.flipdot-sm .fd { width: 2.5px; height: 2.5px; }
+/* The wordmark's book. Its half-flipped dots are clipped, not scaled: `flip` owns transform. */
+.flipdot-mark { padding: 4px; gap: 1px; }
+.flipdot-mark .flipdot-row { gap: 1px; }
+.flipdot-mark .fd { width: 2.5px; height: 2.5px; border-radius: 0.5px; }
+.fd.cover { background: var(--dot-cover); }
+.fd.half { clip-path: inset(27% 0); }
 
 .flipdot-lg { padding: 12px; gap: 3px; }
 .flipdot-lg .flipdot-row { gap: 3px; }
