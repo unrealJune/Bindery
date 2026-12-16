@@ -32,6 +32,8 @@ final class ReaderModel {
     private(set) var chapterShown = false
     /// The curl's paper lies over the page, showing the chapter that is opening under it.
     var paperShown = false
+    /// Text is being selected, and the pages are a scroll until that is done.
+    private(set) var unrolled = false
     var chromeShown = false
     /// Set by a jump; the back button at the foot of the page returns here.
     private(set) var returnPoint: ReturnPoint?
@@ -84,6 +86,8 @@ final class ReaderModel {
         web.events.internalLink = { [weak self] in self?.jump($0, 0, anchor: $1) }
         web.events.externalLink = { [weak self] in self?.openExternal($0) }
         web.events.ready = { [weak self] in self?.onReady() }
+        web.events.unrolled = { [weak self] in self?.unrolled = $0 }
+        web.events.lost = { [weak self] in self?.reopen() }
         web.events.highlight = { [weak self] in self?.editing = $0 }
         web.events.selection = { [weak self] in self?.highlight($0, $1, withNote: $2) }
         web.events.turn = { [weak self] direction in
@@ -131,6 +135,30 @@ final class ReaderModel {
         begun = true
         web.load(place.spineIndex, progression: place.progression)
     }
+
+    /// Opens the chapter again where the reader is: the web engine lost it. In the
+    /// background that waits for `returned`, since it would only be lost again.
+    private func reopen() {
+        guard begun, phase == .ready else { return }
+        chapterShown = false
+        guard !away else { return }
+        web.load(place.spineIndex, progression: place.progression)
+    }
+
+    @ObservationIgnored private var away = false
+
+    /// The app is in front again, perhaps hours later. The page must be there and hear
+    /// touches: without it there is no way to the controls or out of the book.
+    func returned() {
+        guard away else { return }
+        away = false
+        guard begun, phase == .ready else { return }
+        Task {
+            if await !web.answers(), !away { reopen() }
+        }
+    }
+
+    func left() { away = true }
 
     // ------------------------------------------------------------------ where
 
@@ -333,16 +361,35 @@ final class ReaderModel {
         )
         places[record.id] = .some(spineIndex)
         app.shelf.add(record)
+        sendSoon()
         if withNote { editing = record.id }
     }
 
     func chooseColor(_ color: HighlightColor) { app.shelf.readerSettings.highlightColor = color }
-    func changeHighlight(_ id: String, color: String, note: String) { app.shelf.changeHighlight(id, color: color, note: note) }
+    func changeHighlight(_ id: String, color: String, note: String) {
+        app.shelf.changeHighlight(id, color: color, note: note)
+        sendSoon()
+    }
 
     func deleteHighlight(_ id: String) {
         if editing == id { editing = nil }
         app.shelf.deleteHighlight(id)
+        sendSoon()
     }
+
+    /// What was just marked or written goes to the server now, not when the book is closed.
+    private func sendSoon() {
+        sending?.cancel()
+        let sync = app.sync
+        sending = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            // Its own task: the next change cancels the wait, never a request on its way.
+            Task { await sync.pushReading() }
+        }
+    }
+
+    @ObservationIgnored private var sending: Task<Void, Never>?
 
     /// To a highlight's page, as a jump the back button can undo.
     func show(_ highlight: PlacedHighlight) {

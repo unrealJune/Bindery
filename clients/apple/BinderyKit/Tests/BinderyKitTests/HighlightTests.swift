@@ -109,7 +109,33 @@ extension SyncTests {
             shelf.add(mark("a"))
             StubServer.handler = { _, _ in .init(status: 404) }
             await engine.refreshHighlights()
-            #expect(shelf.dirtyHighlights.count == 1 && StubServer.log == ["POST /client/v1/highlights"])
+            #expect(shelf.dirtyHighlights.count == 1 && StubServer.log == ["POST /client/v1/highlights", "GET /client/v1/highlights"])
+            #expect(engine.error == nil)
+        }
+
+        /// A proxy that lets only reading through answers the sending itself, with a 404.
+        @Test func sendingBlockedOnTheWayIsSaidAndWhatIsElsewhereStillArrives() async {
+            let (shelf, engine) = paired()
+            shelf.add(mark("a"))
+            StubServer.handler = { request, _ in
+                if request.httpMethod == "POST" { return .init(status: 404) }
+                return .init(body: Data("{\"items\":[\(Self.remote("new"))],\"cursor\":\"77\",\"more\":false}".utf8))
+            }
+            await engine.refreshHighlights()
+            #expect(shelf.highlights["new"] != nil && shelf.dirtyHighlights.map(\.id) == ["a"])
+            #expect(engine.error?.contains("highlights") == true)
+        }
+
+        @Test func aPositionTheServerRefusesDoesNotHoldBackHighlights() async {
+            let (shelf, engine) = paired()
+            shelf.add(mark("a"))
+            shelf.setPosition(PositionRecord(bookID: "b", href: nil, spineIndex: 0, progression: 0.5, totalProgression: 0.5, readAt: .now, dirty: true))
+            StubServer.handler = { request, _ in
+                if request.httpMethod == "PUT" { return .init(status: 400) }
+                return .init(body: Data(#"{"results":[{"id":"a","status":"stored"}]}"#.utf8))
+            }
+            await engine.pushReading()
+            #expect(shelf.dirtyHighlights.isEmpty && shelf.dirtyPositions.count == 1)
         }
 
         @Test func pairingAgainWithTheSameServerKeepsWhatWasWrittenMeanwhile() {

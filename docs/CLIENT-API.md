@@ -397,6 +397,10 @@ others:
 - Limits: `text` 1–8191 characters, `note` 8191, `before` and `after` 64 (longer is trimmed
   on the side away from the passage), `chapter` 300 (trimmed).
 - `400` for a body that is not a list of items, or has more than 200.
+- **A proxy in front of the server must let this `POST` through.** One that admits only
+  `GET` and the position `PUT` answers it with its own `404`, and highlights then never leave
+  the device. A client that gets `404` here while `GET /highlights` answers is behind such a
+  proxy, not talking to an older server, and should say so.
 
 ## 6. How a client stays current
 

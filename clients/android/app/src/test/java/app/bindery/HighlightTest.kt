@@ -11,6 +11,7 @@ import app.bindery.data.DeviceDto
 import app.bindery.data.AccountDto
 import app.bindery.data.ApiDto
 import app.bindery.data.HighlightRow
+import app.bindery.data.PositionRow
 import app.bindery.data.Prefs
 import app.bindery.data.ServerDto
 import app.bindery.data.SessionDto
@@ -141,18 +142,43 @@ class HighlightTest {
     @Test fun `a server older than highlights costs nothing`() = runBlocking {
         db.highlights().upsert(row("a"))
         post = { answer("""{"error":"not_found"}""", 404) }
+        pageCode = 404
 
         sync.refreshHighlights()
 
         assertEquals("a", db.highlights().dirty().single().id)
-        assertTrue(asked.isEmpty())
+        assertNull("nothing anyone can do about it", sync.state.value.error)
+        assertNull(prefs.highlightCursor())
 
         // Nor when there is nothing to send, and asking is what fails.
         db.highlights().clear()
-        pageCode = 404
+        asked.clear()
         sync.refreshHighlights()
         assertEquals(1, asked.size)
         assertNull(prefs.highlightCursor())
+    }
+
+    @Test fun `highlights stopped on the way to the server are kept, and said to be`() = runBlocking {
+        db.highlights().upsert(row("a"))
+        post = { answer("404 page not found", 404) } // a proxy that lets only reading through
+        page = """{"items":[${remote("new")}],"cursor":"77","more":false}"""
+
+        sync.refreshHighlights()
+
+        assertEquals("a", db.highlights().dirty().single().id)
+        assertEquals("what others marked still arrives", "theirs", db.highlights().find("new")?.text)
+        assertTrue(sync.state.value.error.orEmpty(), "can't be sent highlights" in sync.state.value.error.orEmpty())
+    }
+
+    @Test fun `a position that is refused does not hold back highlights`() = runBlocking {
+        db.positions().upsert(PositionRow("b1", "c.xhtml", 0, 0.1, 0.1, readAt = 1_000, dirty = true))
+        db.highlights().upsert(row("a"))
+        pageCode = 400 // what anything but a POST is answered with here
+        post = { answer("""{"results":[{"id":"a","status":"stored"}]}""") }
+
+        sync.pushReading()
+
+        assertTrue(db.highlights().dirty().isEmpty())
     }
 
     @Test fun `pairing again with the same server keeps what was written meanwhile`() = runBlocking {

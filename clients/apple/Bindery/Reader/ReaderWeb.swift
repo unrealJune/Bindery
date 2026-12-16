@@ -26,6 +26,10 @@ final class ReaderWeb: NSObject {
         var ready: () -> Void = {}
         /// With the curl, the page asked to turn by one (a tap at the edge, a key).
         var turn: (Int) -> Void = { _ in }
+        /// Text is being selected and the pages are laid out as a scroll for it, or are pages again.
+        var unrolled: (Bool) -> Void = { _ in }
+        /// The web engine's process went away, and the chapter with it.
+        var lost: () -> Void = {}
         /// A highlight was tapped.
         var highlight: (_ id: String) -> Void = { _ in }
         /// "Highlight" or "Add Note" was chosen for the selected text.
@@ -45,6 +49,9 @@ final class ReaderWeb: NSObject {
     var events = Events()
     private(set) var spineIndex = -1
     private var settings: [String: Any] = [:]
+    private var paged = false
+    /// The page is showing its pages as a scroll while text is selected.
+    private var unrolled = false { didSet { if unrolled != oldValue { applyScrolling(); events.unrolled(unrolled) } } }
     /// The settings the chapter on screen was loaded with, to catch a change made while it loaded.
     private var loadedSettings = ""
     /// The highlights of each chapter, as marks.js takes them, in JSON.
@@ -120,6 +127,7 @@ final class ReaderWeb: NSObject {
     func load(_ index: Int, progression: Double, anchor: String? = nil, mark: String? = nil) {
         guard let epub, epub.spine.indices.contains(index) else { return }
         spineIndex = index
+        unrolled = false
         loadedSettings = Self.json(settings)
 
         loadedMarks = marks[index] ?? "[]"
@@ -142,6 +150,7 @@ final class ReaderWeb: NSObject {
             edge: function (d) { post({ t: 'edge', d: d }); },
             mark: function (i) { post({ t: 'mark', i: i }); },
             turn: function (d) { post({ t: 'turn', d: d }); },
+            unrolled: function (on) { post({ t: 'unrolled', on: on }); },
             painted: function (k) { post({ t: 'painted', k: k }); },
             link: function (u) { post({ t: 'link', u: u }); },
             progress: function (p, page, pages, by) { post({ t: 'progress', p: p, page: page, pages: pages, by: by }); }
@@ -165,19 +174,28 @@ final class ReaderWeb: NSObject {
     /// - Parameter zoom: page zoom, which is how a Mac scales text; 1 on iOS.
     func apply(_ settings: [String: Any], zoom: Double, background: Color, paged: Bool) {
         self.settings = settings
+        self.paged = paged
         #if os(iOS)
         let color = UIColor(background)
         webView.backgroundColor = color
         webView.scrollView.backgroundColor = color
-        webView.scrollView.isScrollEnabled = !paged
-        webView.scrollView.bounces = !paged
         webView.underPageBackgroundColor = color
         #else
         webView.underPageBackgroundColor = NSColor(background)
         webView.pageZoom = zoom
-        (webView as? TrackpadWebView)?.paged = paged
         #endif
+        applyScrolling()
         run("window.Bindery && Bindery.apply(\(Self.json(settings)))")
+    }
+
+    private func applyScrolling() {
+        let pages = paged && !unrolled
+        #if os(iOS)
+        webView.scrollView.isScrollEnabled = !pages
+        webView.scrollView.bounces = !pages
+        #else
+        (webView as? TrackpadWebView)?.paged = pages
+        #endif
     }
 
     /// Shows a page of this chapter without moving the reader to it, and returns once it is
@@ -291,6 +309,25 @@ final class ReaderWeb: NSObject {
         await painted { "requestAnimationFrame(function () { requestAnimationFrame(function () { BinderyHost.painted(\($0)); }); })" }
     }
 
+    /// Whether the chapter is there and answering. A web view whose process is gone, or
+    /// stuck, does not answer at all, so silence counts as no.
+    func answers() async -> Bool {
+        await withCheckedContinuation { continuation in
+            var asked: CheckedContinuation<Bool, Never>? = continuation
+            func say(_ yes: Bool) {
+                asked?.resume(returning: yes)
+                asked = nil
+            }
+            webView.evaluateJavaScript("!!(window.Bindery && document.documentElement.classList.contains('b-ready'))") { result, _ in
+                say((result as? Bool) ?? false)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                say(false)
+            }
+        }
+    }
+
     func next() { run("window.Bindery && Bindery.next()") }
     func previous() { run("window.Bindery && Bindery.previous()") }
     func goTo(_ progression: Double) { run("window.Bindery && Bindery.goTo(\(min(1, max(0, progression))))") }
@@ -336,12 +373,20 @@ final class ReaderWeb: NSObject {
         case "tap": events.tap()
         case "turn": events.turn((body["d"] as? Int) ?? 0)
         case "painted": (body["k"] as? Int).flatMap { painting.removeValue(forKey: $0) }?.resume()
+        case "unrolled": unrolled = (body["on"] as? Bool) ?? false
         case "edge": events.edge((body["d"] as? Int) ?? 0)
         case "link": (body["u"] as? String).flatMap(URL.init(string:)).map(link)
         case "progress":
             events.progress(spineIndex, (body["p"] as? Double) ?? 0, (body["page"] as? Int) ?? 0, (body["pages"] as? Int) ?? 1, (body["by"] as? Bool) ?? false)
         default: break
         }
+    }
+
+    fileprivate func terminated() {
+        painting.values.forEach { $0.resume() }
+        painting = [:]
+        unrolled = false
+        events.lost()
     }
 
     fileprivate func link(_ url: URL) {
@@ -414,6 +459,12 @@ final class ReaderWeb: NSObject {
             }
             if action.navigationType == .linkActivated { owner?.link(url) }
             return .cancel
+        }
+
+        /// The system ends this process when the app has been away a while and memory is
+        /// short. What is left is an empty view that shows nothing and hears no touch.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            owner?.terminated()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

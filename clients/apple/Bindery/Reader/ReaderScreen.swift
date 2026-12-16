@@ -80,6 +80,10 @@ private struct ReaderContent: View {
                 )
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, max(insets.bottom, 10) - 4)
+                    // While text is selected the book scrolls under here, and is all there is.
+                    .opacity(reader.unrolled ? 0 : 1)
+                    .allowsHitTesting(!reader.unrolled)
+                    .animation(.smooth(duration: 0.2), value: reader.unrolled)
                     .ignoresSafeArea(edges: .bottom)
 
                 #if os(iOS)
@@ -138,6 +142,8 @@ private struct ReaderContent: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { reader.flush() }
+            if phase == .background { reader.left() }
+            if phase == .active { reader.returned() }
         }
         .onAppear {
             reader.openExternal = { openURL($0) }
@@ -152,7 +158,7 @@ private struct ReaderContent: View {
     /// The book's pages: paper that curls, or the web view turning its own.
     private func page(_ settings: ReaderSettings, _ palette: ReaderPalette) -> some View {
         #if os(iOS)
-        PagesView(curl: reader.curl, paper: palette.backgroundColor, curls: settings.pageTurn == .curl)
+        PagesView(curl: reader.curl, paper: palette.backgroundColor, curls: settings.pageTurn == .curl && !reader.unrolled)
         #else
         ReaderWebView(web: reader.web)
         #endif

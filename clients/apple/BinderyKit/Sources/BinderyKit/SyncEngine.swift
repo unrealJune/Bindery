@@ -97,10 +97,9 @@ public final class SyncEngine {
 
     /// Pushes reading positions and highlights without touching the shelf; cheap enough for every pause.
     public func pushReading() async {
-        await quietly { api in
-            try await self.push(api)
-            try await self.pushHighlights(api)
-        }
+        await quietly { try await self.push($0) }
+        // On their own: a position the server will not take must not hold back what someone wrote.
+        await quietly { try await self.sendHighlights($0) }
     }
 
     /// Highlights only, both ways: asked when a book opens, so it shows what was marked elsewhere.
@@ -187,7 +186,7 @@ public final class SyncEngine {
 
     private func syncHighlights(_ api: BinderyAPI) async throws {
         do {
-            try await pushHighlights(api)
+            try await sendHighlights(api)
             var more = true
             while more {
                 let page = try await api.highlights(since: shelf.highlightCursor)
@@ -196,6 +195,18 @@ public final class SyncEngine {
             }
         } catch APIError.status(404) {
             // A server older than highlights. They wait here until it is not.
+        }
+    }
+
+    /// Sends what is waiting. A server from before highlights has no such address; nor, it
+    /// seems from here, does one behind a proxy that lets only reading through. The second is
+    /// worth saying: everything else works, and the highlights would wait for ever unseen.
+    private func sendHighlights(_ api: BinderyAPI) async throws {
+        do {
+            try await pushHighlights(api)
+        } catch let refusal as APIError where refusal == .status(404) || refusal == .status(405) {
+            _ = try await api.highlights(since: shelf.highlightCursor)
+            error = "\(shelf.pairing?.serverName ?? "The server") can't be sent highlights at this address. They are kept on this device."
         }
     }
 

@@ -366,7 +366,7 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         var paper: UIColor = .systemBackground {
             didSet {
                 view.backgroundColor = paper
-                back?.view.backgroundColor = paper
+                back?.view.backgroundColor = Back.paper(paper)
             }
         }
         fileprivate weak var back: Back?
@@ -403,12 +403,22 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
 
         override func loadView() {
             view = PageCurl.sheetView(image, front.paper)
+            view.backgroundColor = Back.paper(front.paper)
             image.alpha = 0.12
             image.transform = CGAffineTransform(scaleX: -1, y: 1)
             image.image = front.photo
         }
 
         func show(_ photo: UIImage?) { image.image = photo }
+
+        /// UIKit lights the curl with white, however dark the paper: lost on a light page,
+        /// but a dark one shines like metal. The light falls only as far as the back is
+        /// solid, so dark paper is thin, and the page shows through it a little.
+        static func paper(_ color: UIColor) -> UIColor {
+            var white: CGFloat = 1
+            color.getWhite(&white, alpha: nil)
+            return white < 0.5 ? color.withAlphaComponent(0.45) : color
+        }
     }
 
     private static func sheetView(_ image: UIImageView, _ paper: UIColor) -> UIView {
