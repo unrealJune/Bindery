@@ -161,11 +161,12 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
     /// page turned to before it was photographed is drawn onto the paper as it moves.
     private func photograph() async {
         // Not between a landing and the live page being shown: that page must not be peeking.
-        guard enabled, let reader, reader.chapterShown, turning || !host.raised else { return }
+        // Nor under a moving scrubber: photographing covers the page it is there to show.
+        guard enabled, let reader, reader.chapterShown, !reader.scrubbing, turning || !host.raised else { return }
         let place = reader.place
         let key = photosOf
         let landing = landings
-        func still() -> Bool { enabled && landing == landings && key == photosOf && reader.place == place && reader.chapterShown }
+        func still() -> Bool { enabled && landing == landings && key == photosOf && reader.place == place && reader.chapterShown && !reader.scrubbing }
 
         if photos[place.page] == nil {
             await web.drawn() // with any highlight just sent to it

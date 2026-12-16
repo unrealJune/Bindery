@@ -722,7 +722,9 @@
       target = value;
       anchor = null;
       markAnchor = null;
-      layout();
+      // Pages already laid out are only turned to: the scrubber asks many times a second.
+      if (ready && paged()) { finishNow(); page = pageOfProgression(value); settle(); }
+      else layout();
       report(true);
     },
     anchor: function (id) {

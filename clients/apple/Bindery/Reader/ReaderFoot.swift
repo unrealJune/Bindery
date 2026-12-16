@@ -4,9 +4,9 @@ import SwiftUI
 /// The foot of the page, as Apple Books has it.
 ///
 /// While reading it is only where you are — "22 of 60 · 89%" over a hairline of progress,
-/// faint enough to forget. Press and hold it and it grows, under the same finger, into a
-/// scrubber across the page; slide to anywhere in the book and let go to go there. Showing
-/// the controls leaves it as it is.
+/// faint enough to forget. Press and hold it, or just slide along it, and it grows under the
+/// same finger into a scrubber across the page. It clicks from step to step (`Scrub`), the
+/// book follows, and letting go stays there. Showing the controls leaves it as it is.
 ///
 /// After any jump — the scrubber, the contents, a link, a search — a "Back to 52%" link
 /// sits in the foot beside the page count, to return to where you were reading. It leaves
@@ -22,15 +22,24 @@ struct ReaderFoot: View {
     var contents: () -> Void = {}
     var text: () -> Void = {}
 
-    /// Where the finger has the scrubber, while it does.
-    @State private var scrub: Double?
-    /// Grown by a press and hold, without the controls shown.
-    @State private var held = false
-    @State private var scrubStart = 0.0
-    @State private var width = 1.0
+    /// The slide, while a finger has the scrubber.
+    @State private var scrub: Scrub?
+    @State private var press: Press?
+    @State private var holding: Task<Void, Never>?
+    /// The foot's whole row on the screen, known before the scrubber is there to measure.
+    @State private var row = CGRect.zero
+    @State private var feedback = ScrubFeedback()
 
-    /// Only a press and hold grows it; showing the controls leaves it as it is.
-    private var expanded: Bool { held }
+    private struct Press {
+        var at: CGPoint
+        /// It became a slide, or turned out to be a swipe of some other kind: not a tap.
+        var settled = false
+    }
+
+    private static let widest = 560.0
+    private static let inset = 18.0
+
+    private var held: Bool { scrub != nil }
 
     private var controls: Bool {
         #if os(iOS)
@@ -61,27 +70,24 @@ struct ReaderFoot: View {
 
             // One view holds the press, so the gesture survives the foot growing under it.
             ZStack {
-                if expanded { scrubber } else { quiet }
+                if held { scrubber } else { quiet }
             }
-            .gesture(holdOrTap)
+            .gesture(touch)
             // Clear of the buttons when they are there, and still in the middle of the page
             // unless the way back needs the room.
             .padding(.leading, controls ? (reader.returnPoint == nil ? 102 : 52) : 0)
             .padding(.trailing, controls ? 102 : 0)
         }
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { row = $0 }
         .padding(.horizontal, 14)
         .animation(.smooth(duration: 0.25), value: reader.chromeShown)
-        .animation(.smooth(duration: 0.28), value: expanded)
+        .animation(.smooth(duration: 0.28), value: held)
         .onChange(of: touching) { _, down in
             // A touch the system took away: land where the finger was.
-            if !down, scrub != nil {
-                land()
-                held = false
-            }
+            if !down { letGo() }
         }
         .animation(.smooth(duration: 0.28), value: reader.returnPoint)
-        .sensoryFeedback(.impact(weight: .light), trigger: held) { _, now in now }
-        .sensoryFeedback(.selection, trigger: chapterTick)
     }
 
     // ------------------------------------------------------------------ at rest
@@ -131,33 +137,40 @@ struct ReaderFoot: View {
         .contentShape(.rect)
     }
 
-    /// A tap shows the controls, as a tap on the page does; a hold grows the scrubber.
-    private var holdOrTap: some Gesture {
-        holdThenScrub.exclusively(before: TapGesture().onEnded {
-            withAnimation(.smooth(duration: 0.25)) { reader.chromeShown.toggle() }
-        })
-    }
-
-    /// Press and hold, then slide without lifting: the foot grows into the scrubber under
-    /// the finger and follows it.
-    private var holdThenScrub: some Gesture {
-        LongPressGesture(minimumDuration: 0.3)
-            .sequenced(before: DragGesture(minimumDistance: 0))
+    /// A tap shows the controls, as a tap on the page does. A hold takes the scrubber, and
+    /// so does sliding sideways without waiting for one; the same finger then moves it.
+    private var touch: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .updating($touching) { _, touching, _ in touching = true }
             .onChanged { value in
-                switch value {
-                case .second(true, let drag):
-                    if !held {
-                        held = true
-                        start()
+                if press == nil {
+                    feedback.prepare()
+                    holding = Task {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled, let press, !press.settled else { return }
+                        take(at: press.at.x)
                     }
-                    if let drag { follow(drag.translation.width) }
-                default: break
+                }
+                let settled = press?.settled ?? false
+                press = Press(at: value.location, settled: settled)
+                if held {
+                    follow(value.location.x)
+                } else if !settled, hypot(value.translation.width, value.translation.height) > 8 {
+                    if abs(value.translation.width) > abs(value.translation.height) {
+                        // From where it landed, so that sliding back there is back at the start.
+                        take(at: value.startLocation.x)
+                        follow(value.location.x)
+                    } else {
+                        // The system's swipe up from the bottom, most likely.
+                        press?.settled = true
+                    }
                 }
             }
             .onEnded { _ in
-                land()
-                held = false
+                if let press, !press.settled {
+                    withAnimation(.smooth(duration: 0.25)) { reader.chromeShown.toggle() }
+                }
+                letGo()
             }
     }
 
@@ -169,47 +182,39 @@ struct ReaderFoot: View {
     // ------------------------------------------------------------------ scrubbing
 
     private var scrubber: some View {
-        let shown = scrub ?? reader.totalProgression
+        let shown = scrub?.total ?? reader.totalProgression
 
         return VStack(spacing: 7) {
             HStack {
-                Text(scrub.map(reader.chapterTitle(atTotal:)) ?? reader.chapterTitle ?? reader.title)
+                Text(reader.chapterTitle(atTotal: shown))
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(percent(shown)).monospacedDigit()
             }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
+            .font(.subheadline.weight(.semibold))
 
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Track(value: shown, color: .primary, emphasis: true)
+                    Capsule().fill(Color.primary.opacity(0.18))
                         .frame(height: 5)
+                    // Sized here, not by a layout of its own, so it keeps up with the thumb.
+                    Capsule().fill(Color.primary.opacity(0.85))
+                        .frame(width: max(5, proxy.size.width * shown), height: 5)
+                    // The page's own ink: glass thins the system's color until the track shows through.
                     Circle()
-                        .fill(.primary)
-                        .frame(width: scrub == nil ? 14 : 20, height: scrub == nil ? 14 : 20)
-                        .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
-                        .offset(x: proxy.size.width * shown - (scrub == nil ? 7 : 10))
+                        .fill(palette.textColor)
+                        .frame(width: 20, height: 20)
+                        .offset(x: proxy.size.width * shown - 10)
                 }
+                // Quick enough to be a step, not a glide, and there before the next one.
+                .animation(.snappy(duration: 0.12, extraBounce: 0), value: shown)
                 .frame(maxHeight: .infinity)
-                .onAppear { width = max(1, proxy.size.width) }
-                .onChange(of: proxy.size.width) { _, new in width = max(1, new) }
             }
             .frame(height: 22)
-            .contentShape(.rect)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($touching) { _, touching, _ in touching = true }
-                    .onChanged { drag in
-                        if scrub == nil { start() }
-                        follow(drag.translation.width)
-                    }
-                    .onEnded { _ in land() }
-            )
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, Self.inset)
         .padding(.vertical, 10)
-        .frame(maxWidth: 560)
+        .frame(maxWidth: Self.widest)
         .glassEffect(.regular, in: .capsule)
         .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
         .accessibilityElement(children: .ignore)
@@ -218,28 +223,29 @@ struct ReaderFoot: View {
         .accessibilityAdjustableAction(adjust)
     }
 
-    /// The scrubber moves with the finger from where the reader was, rather than jumping
-    /// to wherever the finger first touched.
-    private func follow(_ dx: Double) {
-        let next = min(1, max(0, scrubStart + dx / width))
-        // A tick as each chapter goes by, as a detent.
-        if let scrub, reader.chapterTitle(atTotal: scrub) != reader.chapterTitle(atTotal: next) {
-            chapterTick.toggle()
-        }
-        scrub = next
-        reader.preview(next)
-    }
-
-    private func start() {
-        scrubStart = reader.totalProgression
-        scrub = scrubStart
+    private func take(at x: Double) {
+        holding?.cancel()
+        press?.settled = true
+        let half = min(row.width, Self.widest) / 2 - Self.inset
+        guard scrub == nil, half > 0 else { return }
+        scrub = Scrub(
+            from: reader.totalProgression, at: x, track: (row.midX - half)...(row.midX + half),
+            chapters: reader.epub?.chapterStarts ?? []
+        )
         reader.beginScrub()
+        feedback.caught()
     }
 
-    @State private var chapterTick = false
+    private func follow(_ x: Double) {
+        guard let step = scrub?.move(to: x), let scrub else { return }
+        feedback.moved(step == .landmark)
+        reader.preview(scrub.total)
+    }
 
-    private func land() {
-        guard let target = scrub else { return }
+    private func letGo() {
+        holding?.cancel()
+        press = nil
+        guard let target = scrub?.total else { return }
         scrub = nil
         reader.endScrub(at: target)
     }
@@ -258,13 +264,12 @@ struct ReaderFoot: View {
 private struct Track: View {
     let value: Double
     let color: Color
-    var emphasis = false
 
     var body: some View {
         GeometryReader { proxy in
-            Capsule().fill(color.opacity(emphasis ? 0.18 : 0.12))
+            Capsule().fill(color.opacity(0.12))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(color.opacity(emphasis ? 0.85 : 0.38))
+                    Capsule().fill(color.opacity(0.38))
                         .frame(width: max(proxy.size.height, proxy.size.width * min(1, max(0, value))))
                 }
         }

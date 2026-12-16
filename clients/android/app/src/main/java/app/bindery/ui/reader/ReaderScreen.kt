@@ -267,11 +267,12 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
 
     LaunchedEffect(controller, jump) {
         val target = jump ?: return@LaunchedEffect
-        controller.apply(script, settings.textScale, palette.background.toArgb())
         val find = target.find
         when {
-            target.spineIndex != controller.spineIndex || target.anchor != null ->
+            target.spineIndex != controller.spineIndex || target.anchor != null -> {
+                controller.apply(script, settings.textScale, palette.background.toArgb())
                 controller.load(target.spineIndex, target.progression, target.anchor, target.highlight, find)
+            }
             find != null -> controller.find(find)
             target.highlight != null -> controller.mark(target.highlight, target.progression)
             else -> controller.goTo(target.progression)
@@ -322,6 +323,7 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
             link = palette.link,
             returnTo = returnPoint?.total,
             chapterAt = { at -> epub.locate(at).first.let { epub.chapterTitle(it) ?: "Section ${it + 1} of ${epub.spine.size}" } },
+            chapters = epub.chapterStarts,
             onTap = { chrome = !chrome },
             onBack = model::goBack,
             onScrubStart = model::beginScrub,

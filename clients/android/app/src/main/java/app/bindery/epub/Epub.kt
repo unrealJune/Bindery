@@ -96,6 +96,14 @@ class Epub private constructor(
 
     fun chapterTitle(spineIndex: Int): String? = toc.getOrNull(tocIndexAt(spineIndex))?.title
 
+    /**
+     * Where each chapter starts, as a fraction of the book: the parts the contents name, or
+     * every part when it names none.
+     */
+    val chapterStarts: List<Double> by lazy {
+        spine.indices.filter { it == 0 || toc.isEmpty() || tocIndexAt(it) != tocIndexAt(it - 1) }.map { spine[it].start }
+    }
+
     override fun close() = zip.close()
 
     companion object {
