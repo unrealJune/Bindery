@@ -88,7 +88,8 @@ class SyncEngine(
             val outcome = fetchFiles(api, onlyBook, beforeDownloads)
 
             prefs.setLastSync(System.currentTimeMillis())
-            _state.value = SyncState()
+            // Not cleared: highlights that could not be sent have left their reason here.
+            _state.update { it.copy(running = false) }
             outcome
         } catch (e: CancellationException) {
             _state.value = SyncState()
@@ -108,9 +109,10 @@ class SyncEngine(
     }
 
     /** Pushes reading positions and highlights without touching the shelf; cheap enough for every pause. */
-    suspend fun pushReading() = quietly { api ->
-        push(api)
-        pushHighlights(api)
+    suspend fun pushReading() {
+        quietly(::push)
+        // On their own: a position the server will not take must not hold back what someone wrote.
+        quietly(::sendHighlights)
     }
 
     /** Highlights only, both ways: asked when a book opens, so it shows what was marked elsewhere. */
@@ -265,7 +267,7 @@ class SyncEngine(
 
     private suspend fun syncHighlights(api: BinderyApi) {
         try {
-            pushHighlights(api)
+            sendHighlights(api)
 
             do {
                 val page = api.highlights(prefs.highlightCursor())
@@ -283,6 +285,22 @@ class SyncEngine(
         } catch (e: ApiException) {
             // A server older than highlights. They wait here until it is not.
             if (e.status != 404) throw e
+        }
+    }
+
+    /**
+     * Sends what is waiting. A server from before highlights has no such address; nor, it
+     * seems from here, does one behind a proxy that lets only reading through. The second is
+     * worth saying: everything else works, and the highlights would wait for ever unseen.
+     */
+    private suspend fun sendHighlights(api: BinderyApi) {
+        try {
+            pushHighlights(api)
+        } catch (e: ApiException) {
+            if (e.status != 404 && e.status != 405) throw e
+            api.highlights(prefs.highlightCursor())
+            val server = prefs.pairingNow()?.serverName ?: "The server"
+            _state.update { it.copy(error = "$server can't be sent highlights at this address. They are kept on this device.") }
         }
     }
 

@@ -22,7 +22,8 @@ the web interface — so the same contract can carry a client on any other platf
 - **Remembers where you were, everywhere.** Positions are pushed when you pause and pulled
   when you sync; opening a book another device has read further offers to jump there.
   Positions KOReader pushed over OPDS are honoured too, as a percentage.
-- **Highlights and notes.** Select a passage and choose Highlight or Add note; tap one to
+- **Highlights and notes.** Select a passage and choose Highlight or Add note (pages become
+  a scroll while you select, so a passage can run over several); tap one to
   change its color (yellow, green, blue, pink, purple) or note, or delete it. They are
   listed beside the contents, kept offline, and shared with the person's other devices. A
   passage the author has since rewritten is still listed, marked as no longer in the book.

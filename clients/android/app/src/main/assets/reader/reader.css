@@ -75,6 +75,14 @@ html.b-scroll body {
   padding: calc(var(--b-top) + 8px) var(--b-margin) calc(var(--b-bottom) + 24px) var(--b-margin) !important;
 }
 
+/* Pages laid out as a scroll while text is selected (reader.js): the same lines, at the
+   same width, with room to keep any of them where it was on the screen. */
+html.b-unrolled body {
+  max-width: none !important;
+  margin: 0 !important;
+  padding: var(--b-top) var(--b-margin) 100vh var(--b-margin) !important;
+}
+
 .b-chapter-nav {
   display: flex;
   gap: 12px;

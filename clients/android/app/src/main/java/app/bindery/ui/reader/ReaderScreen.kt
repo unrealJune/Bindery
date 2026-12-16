@@ -80,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -172,6 +173,8 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
     val editing by model.editing.collectAsStateWithLifecycle()
     val returnPoint by model.returnPoint.collectAsStateWithLifecycle()
     val search by model.search.collectAsStateWithLifecycle()
+    val unrolled by model.unrolled.collectAsStateWithLifecycle()
+    val generation by model.generation.collectAsStateWithLifecycle()
 
     var chrome by rememberSaveable { mutableStateOf(false) }
     var showContents by rememberSaveable { mutableStateOf(false) }
@@ -220,7 +223,7 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
     }
 
     val currentModel by rememberUpdatedState(model)
-    val controller = remember(epub) {
+    val controller = remember(epub, generation) {
         ReaderController(
             context, epub,
             object : ReaderEvents {
@@ -230,6 +233,9 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
                 override fun onEdge(direction: Int) = currentModel.onEdge(direction)
                 override fun onTap() { chrome = !chrome }
                 override fun onInternalLink(spineIndex: Int, fragment: String?) = currentModel.jump(spineIndex, 0.0, fragment)
+
+                override fun onUnrolled(on: Boolean) = currentModel.onUnrolled(on)
+                override fun onLost() = currentModel.onLost()
 
                 override fun onHighlight(id: String) = currentModel.edit(id)
 
@@ -303,10 +309,11 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
     val chapter = epub.chapterTitle(place.spineIndex)
 
     Box(Modifier.fillMaxSize().background(palette.background)) {
-        AndroidView(factory = { controller.view }, modifier = Modifier.fillMaxSize())
+        key(controller) { AndroidView(factory = { controller.view }, modifier = Modifier.fillMaxSize()) }
 
-        // Always there, never loud: how far through the book this is. Held, it scrubs.
-        ReaderFoot(
+        // Always there, never loud: how far through the book this is. Held, it scrubs. Only
+        // while selecting is it away: the text runs under it then, and there are no pages.
+        if (!unrolled) ReaderFoot(
             total = total,
             page = place.page,
             pages = place.pages,

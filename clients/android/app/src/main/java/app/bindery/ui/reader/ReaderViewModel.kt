@@ -71,6 +71,14 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
     private val _highlights = MutableStateFlow<List<PlacedHighlight>>(emptyList())
     val highlights: StateFlow<List<PlacedHighlight>> = _highlights.asStateFlow()
 
+    /** Text is being selected, and the pages are a scroll until that is done. */
+    private val _unrolled = MutableStateFlow(false)
+    val unrolled: StateFlow<Boolean> = _unrolled.asStateFlow()
+
+    /** Counts the web views lost to the system: each needs a new one in its place. */
+    private val _generation = MutableStateFlow(0)
+    val generation: StateFlow<Int> = _generation.asStateFlow()
+
     /** The highlight whose colour and note are being looked at, by id. */
     private val _editing = MutableStateFlow<String?>(null)
     val editing: StateFlow<String?> = _editing.asStateFlow()
@@ -149,6 +157,18 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
             moved = false
             remember(spineIndex, progression)
         }
+    }
+
+    fun onUnrolled(on: Boolean) {
+        _unrolled.value = on
+    }
+
+    /** The web view is gone. The next one opens where the reader is, which is not a move. */
+    fun onLost() {
+        val here = _place.value
+        _unrolled.value = false
+        _jump.value = Jump(here.spineIndex, here.progression, null, ++serial)
+        _generation.value++
     }
 
     fun onEdge(direction: Int) {
@@ -301,6 +321,7 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         )
         viewModelScope.launch {
             graph.db.highlights().upsert(row)
+            sendSoon()
             if (withNote) _editing.value = row.id
         }
     }
@@ -320,6 +341,7 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
                 val written = note.trim().ifEmpty { null }
                 if (row.color == color && row.note == written) return@withLock
                 graph.db.highlights().upsert(row.copy(color = color, note = written, modifiedAt = after(row), dirty = true))
+                sendSoon()
             }
         }
     }
@@ -334,7 +356,20 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
             changing.withLock {
                 val row = graph.db.highlights().find(id) ?: return@withLock
                 graph.db.highlights().upsert(row.copy(deleted = true, modifiedAt = after(row), dirty = true))
+                sendSoon()
             }
+        }
+    }
+
+    private var sending: Job? = null
+
+    /** What was just marked or written goes to the server now, not when the book is closed. */
+    private fun sendSoon() {
+        sending?.cancel()
+        sending = graph.scope.launch {
+            delay(1500)
+            // Its own job: the next change cancels the wait, never a request on its way.
+            graph.scope.launch { graph.sync.pushReading() }
         }
     }
 

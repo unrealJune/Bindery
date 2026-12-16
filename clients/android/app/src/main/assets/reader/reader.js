@@ -28,10 +28,20 @@
   var lastDrag = 0;
   var marks = window.BinderyMarks.attach(function () { return document.body ? [document.body] : []; });
 
+  // While text is selected, a paged chapter is laid out as a scroll (see `unroll`).
+  var unrolled = false;
+
+  function paged() { return !!settings.paged && !unrolled; }
+
+  function applyMode() {
+    root.classList.toggle('b-paged', paged());
+    root.classList.toggle('b-scroll', !paged());
+    root.classList.toggle('b-unrolled', unrolled);
+  }
+
   function applySettings(next) {
     settings = next;
-    root.classList.toggle('b-paged', !!next.paged);
-    root.classList.toggle('b-scroll', !next.paged);
+    applyMode();
     root.classList.toggle('b-font', !!next.font);
     root.classList.toggle('b-lh', next.lineHeight > 0);
     root.classList.toggle('b-justify', !!next.justify);
@@ -102,7 +112,8 @@
   function layout() {
     if (!document.body) return;
 
-    if (!settings.paged) {
+    if (!paged()) {
+      document.body.style.transition = 'none';
       document.body.style.transform = 'none';
       pages = 1;
       page = 0;
@@ -126,7 +137,7 @@
   }
 
   function progression() {
-    if (settings.paged) return pages > 1 ? page / pages : 0;
+    if (paged()) return pages > 1 ? page / pages : 0;
     var range = root.scrollHeight - window.innerHeight;
     return range > 0 ? Math.min(1, Math.max(0, window.scrollY / range)) : 0;
   }
@@ -139,6 +150,8 @@
       anchor = null;
       markAnchor = null;
     }
+    // The app counts in pages, and will hear which one when the chapter is pages again.
+    if (unrolled) return;
     host.progress(now, page, pages, !!byReader);
   }
 
@@ -158,7 +171,7 @@
   }
 
   function go(next, animate) {
-    if (!settings.paged) {
+    if (!paged()) {
       window.scrollBy({ top: (next > page ? 1 : -1) * (window.innerHeight - settings.top - settings.bottom - 24), behavior: 'smooth' });
       return;
     }
@@ -187,7 +200,7 @@
   }, { passive: true });
 
   document.addEventListener('touchmove', function (event) {
-    if (!touch || !settings.paged) return;
+    if (!touch || !paged()) return;
     var dx = event.touches[0].clientX - touch.x;
     var dy = event.touches[0].clientY - touch.y;
 
@@ -231,25 +244,99 @@
       return;
     }
 
-    if (selecting()) return;
+    if (selecting() || unrolled) return; // a tap that lets go of the selection is only that
 
     var mark = marks.at(event.clientX, event.clientY);
     if (mark) { host.mark(mark); return; }
 
     var x = event.clientX / window.innerWidth;
-    if (settings.paged && x < 0.28) go(page - 1, true);
-    else if (settings.paged && x > 0.72) go(page + 1, true);
+    if (paged() && x < 0.28) go(page - 1, true);
+    else if (paged() && x > 0.72) go(page + 1, true);
     else host.tap();
   }, true);
 
   var scrolling = 0;
   window.addEventListener('scroll', function () {
-    if (settings.paged || scrolling) return;
+    if (paged() || scrolling) return;
     scrolling = requestAnimationFrame(function () {
       scrolling = 0;
       report(true);
     });
   }, { passive: true });
+
+  // ------------------------------------------------------------ selecting
+  //
+  // A selection cannot be carried from one page to the next, so while something is selected
+  // a paged chapter is one long scroll: the same lines at the same width, with the selected
+  // one where it was on the screen. Let go of it, and the chapter is pages again, at the
+  // page with the passage on it, or with what the reader had scrolled to.
+
+  var selected = null;   // the last selection, kept for a moment after it is let go of
+  var ownSelection = ''; // what a search selected, which is not the reader selecting
+  var rolling = 0;
+
+  function describe(range) {
+    return range.startOffset + ':' + range.endOffset + ':' + range.toString();
+  }
+
+  function unroll() {
+    var y = rectOf(selected).top;
+    unrolled = true;
+    applyMode();
+    layout();
+    window.scrollTo(0, Math.max(0, rectOf(selected).top + window.scrollY - y));
+    target = progression();
+    host.unrolled(true);
+  }
+
+  // What to have on the page: the passage, if it is in sight, or the first line that is.
+  function inSight() {
+    if (selected && document.body.contains(selected.startContainer)) {
+      var y = rectOf(selected).top;
+      if (y >= 0 && y < window.innerHeight) return selected;
+    }
+    var x = settings.margin + 4;
+    for (var down = settings.top + 4; down < window.innerHeight; down += 12) {
+      var caret = document.caretRangeFromPoint(x, down);
+      if (caret && caret.startContainer.nodeType === 3 && document.body.contains(caret.startContainer)) return caret;
+    }
+    return null;
+  }
+
+  function roll() {
+    clearTimeout(rolling);
+    rolling = 0;
+    if (!unrolled) return;
+    var spot = inSight();
+    unrolled = false;
+    selected = null;
+    applyMode();
+    layout();
+    if (spot) {
+      page = Math.min(pages - 1, pageOf(spot));
+      place(false);
+    }
+    document.body.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+    report(true);
+    host.unrolled(false);
+  }
+
+  document.addEventListener('selectionchange', function () {
+    if (!ready || !settings.paged) return;
+    if (selecting()) {
+      clearTimeout(rolling);
+      rolling = 0;
+      var range = window.getSelection().getRangeAt(0);
+      if (!document.body.contains(range.startContainer)) return;
+      if (ownSelection && ownSelection === describe(range)) return;
+      ownSelection = '';
+      selected = range.cloneRange();
+      if (!unrolled) unroll();
+    } else if (unrolled && !rolling) {
+      // Not at once: a selection being changed can be empty for a moment.
+      rolling = setTimeout(roll, 300);
+    }
+  });
 
   window.addEventListener('resize', relayoutSoon);
   document.addEventListener('load', relayoutSoon, true); // images arriving change the page count
@@ -297,6 +384,7 @@
   // so it shows, and the page it is on becomes the reader's. Not found: `fallback`, the
   // match's place as a fraction of the chapter.
   function find(query, occurrence, fallback) {
+    roll();
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
       acceptNode: function (node) {
         return node.parentElement && node.parentElement.closest('.b-chapter-nav, script, style')
@@ -339,7 +427,7 @@
     range.setStart(start[0], start[1]);
     range.setEnd(end[0], Math.min(end[0].nodeValue.length, end[1] + 1));
 
-    if (settings.paged) {
+    if (paged()) {
       var left = unshifted(function () { return range.getBoundingClientRect().left; });
       page = Math.max(0, Math.min(pages - 1, Math.floor((left + 1) / width)));
       place(false);
@@ -348,6 +436,7 @@
       window.scrollTo(0, Math.max(0, top0 - window.innerHeight / 3));
     }
     var selection = window.getSelection();
+    ownSelection = describe(range);
     selection.removeAllRanges();
     selection.addRange(range);
     report(true);
@@ -365,6 +454,7 @@
     next: function () { go(page + 1, true); },
     previous: function () { go(page - 1, true); },
     goTo: function (value) {
+      roll();
       target = value;
       anchor = null;
       markAnchor = null;
@@ -372,6 +462,7 @@
       report(true);
     },
     anchor: function (id) {
+      roll();
       anchor = id;
       markAnchor = null;
       layout();
@@ -381,6 +472,7 @@
     marks: function (next) { marks.set(next); },
     // To the page a highlight starts on, or to `fallback` when it is not in the chapter.
     mark: function (id, fallback) {
+      roll();
       markAnchor = id;
       anchor = null;
       target = fallback;

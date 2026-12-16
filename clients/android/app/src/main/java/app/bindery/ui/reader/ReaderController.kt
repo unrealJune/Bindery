@@ -11,6 +11,7 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -35,6 +36,10 @@ interface ReaderEvents {
     fun onTap()
     fun onInternalLink(spineIndex: Int, fragment: String?)
     fun onExternalLink(url: String)
+    /** Text is being selected and the pages are laid out as a scroll for it, or are pages again. */
+    fun onUnrolled(on: Boolean)
+    /** The WebView's process went away and took the view with it: it needs a new controller. */
+    fun onLost()
     /** A highlight was tapped. */
     fun onHighlight(id: String)
     /** "Highlight" or "Note" was chosen for the selected text. */
@@ -51,6 +56,7 @@ class ReaderBridge(private val controller: ReaderController) {
     @JavascriptInterface fun ready() = controller.postReady()
     @JavascriptInterface fun tap() = controller.post { it.onTap() }
     @JavascriptInterface fun edge(direction: Int) = controller.post { it.onEdge(direction) }
+    @JavascriptInterface fun unrolled(on: Boolean) = controller.post { it.onUnrolled(on) }
     @JavascriptInterface fun mark(id: String) = controller.post { it.onHighlight(id) }
     @JavascriptInterface fun link(url: String) = controller.postLink(url)
 
@@ -108,6 +114,7 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     fun load(index: Int, progression: Double, anchor: String? = null, mark: String? = null, find: Find? = null) {
         val item = epub.spine.getOrNull(index) ?: return
         spineIndex = index
+        events.onUnrolled(false)
         pendingFind = find
         loadedMarks = marks[index]
         initial = buildJsonObject {
@@ -250,6 +257,15 @@ class ReaderController(context: Context, private val epub: Epub, private val eve
     }
 
     private inner class Client : WebViewClient() {
+        /**
+         * The system ends this process when memory is short, usually while the app is away.
+         * Unless that is answered for here, it ends the app too.
+         */
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (!destroyed) events.onLost()
+            return true
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             // Navigation is the app's: links are reported by the page script and decided here.
             val url = request.url.toString()
