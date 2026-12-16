@@ -243,4 +243,19 @@ function Api:record(book_id, locator, read_at)
     return body or true
 end
 
+--- The person's highlights changed since `cursor`, one page (§5.3).
+function Api:highlights(cursor)
+    local query = "/client/v1/highlights?size=200"
+    if cursor then query = query .. "&since=" .. tostring(cursor):gsub("[^%w%-%._~]", function(char) return string.format("%%%02X", char:byte()) end) end
+    return get(self, query)
+end
+
+--- Creates, changes and deletes highlights (§5.4). Returns one result per item.
+function Api:sendHighlights(items)
+    local code, body = self:request("POST", "/client/v1/highlights", { body = { items = items } })
+    if not code then return nil, body end
+    if code ~= 200 or type(body) ~= "table" or type(body.results) ~= "table" then return nil, problem(code, body) end
+    return body.results
+end
+
 return Api

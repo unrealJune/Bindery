@@ -92,7 +92,7 @@ final class AppModel {
             active = false
             shelf.flush()
             scheduleBackgroundRefresh()
-            Task { await sync.pushPositions() }
+            Task { await sync.pushReading() }
         default:
             break
         }
@@ -166,7 +166,7 @@ final class AppModel {
                 return
             }
             if shelf.adopt(handoff) {
-                Task { await sync.pushPositions() }
+                Task { await sync.pushReading() }
                 notice = "Picked up \(book.title) from \(handoff.from ?? "another device")."
                 if book.isDownloaded { read(book.id) } else { revealBook = book.id }
             } else {
@@ -205,6 +205,15 @@ final class AppModel {
 
         guard BinderyAPI.major(of: session.api.version) == BinderyAPI.supportedMajor else {
             throw PairFailure.message("That server speaks a newer version of the Bindery API than this app. Update the app.")
+        }
+
+        if let old = shelf.pairing, !shelf.isSamePairing(server: api.base, session: session) {
+            await sync.pushReading()
+            guard shelf.unsentHighlights == 0 else {
+                throw PairFailure.message(
+                    "Some highlights have not reached \(old.serverName) yet. Sync with it first, or unpair in Settings to leave them behind."
+                )
+            }
         }
 
         shelf.pair(server: api.base, token: token, session: session)

@@ -98,6 +98,45 @@ data class PositionDto(
 @Serializable data class PositionListDto(val items: List<PositionDto> = emptyList())
 @Serializable data class PositionWriteDto(val locator: LocatorDto, val readAt: String)
 
+@Serializable
+data class HighlightDto(
+    val id: String,
+    val bookId: String,
+    val text: String = "",
+    val note: String? = null,
+    val color: String = "yellow",
+    val before: String? = null,
+    val after: String? = null,
+    val locator: LocatorDto,
+    val chapter: String? = null,
+    val createdAt: String,
+    val modifiedAt: String,
+    val deleted: Boolean = false,
+)
+
+@Serializable data class HighlightPageDto(val items: List<HighlightDto> = emptyList(), val cursor: String, val more: Boolean = false)
+
+/** One change to send: a whole highlight, or a deletion with nothing but its id and time. */
+@Serializable
+data class HighlightWriteDto(
+    val id: String,
+    val modifiedAt: String,
+    val bookId: String? = null,
+    val text: String? = null,
+    val note: String? = null,
+    val color: String? = null,
+    val before: String? = null,
+    val after: String? = null,
+    val locator: LocatorDto? = null,
+    val chapter: String? = null,
+    val createdAt: String? = null,
+    val deleted: Boolean = false,
+)
+
+@Serializable data class HighlightBatchDto(val items: List<HighlightWriteDto>)
+@Serializable data class HighlightResultDto(val id: String, val status: String, val highlight: HighlightDto? = null, val message: String? = null)
+@Serializable data class HighlightResultsDto(val results: List<HighlightResultDto> = emptyList())
+
 /** The token was refused: stop syncing, keep reading, ask to be paired again. */
 class UnauthorizedException : IOException("The server no longer accepts this device's token.")
 
@@ -145,6 +184,17 @@ class BinderyApi(serverUrl: String, private val token: String, private val http:
         http.newCall(request("/client/v1/books/$bookId/progress").put(body).build()).execute().use { response ->
             // A book that has left the shelf has no position to keep; that is not a failure.
             if (response.code == 404) null else json.decodeFromString<PositionDto>(response.checked().body.string())
+        }
+    }
+
+    /** What has changed since [cursor], or every highlight when there is none. */
+    suspend fun highlights(cursor: String?): HighlightPageDto =
+        get("/client/v1/highlights" + if (cursor == null) "" else "?since=$cursor")
+
+    suspend fun sendHighlights(items: List<HighlightWriteDto>): List<HighlightResultDto> = io {
+        val body = json.encodeToString(HighlightBatchDto.serializer(), HighlightBatchDto(items)).toRequestBody(JSON)
+        http.newCall(request("/client/v1/highlights").post(body).build()).execute().use { response ->
+            json.decodeFromString<HighlightResultsDto>(response.checked().body.string()).results
         }
     }
 

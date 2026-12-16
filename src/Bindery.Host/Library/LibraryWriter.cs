@@ -1,6 +1,7 @@
 using Bindery.Core;
 using Bindery.Host.Configuration;
 using Bindery.Host.Data;
+using Bindery.Host.Highlights;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -46,6 +47,7 @@ public sealed class LibraryWriter(
     LibraryStore library,
     BookIndexer indexer,
     ShelfService shelves,
+    HighlightService highlights,
     IOptions<BinderyOptions> options,
     ILogger<LibraryWriter> logger)
 {
@@ -59,6 +61,9 @@ public sealed class LibraryWriter(
     {
         var remaining = await shelves.RemoveAsync(bookId, owner, async book =>
         {
+            // What people wrote in it, before the files go. If that fails, so does this.
+            await highlights.KeepBookAsync(book.Id, cancellationToken);
+
             if (!string.IsNullOrEmpty(book.DirectoryPath))
             {
                 library.DeleteBook(book.DirectoryPath);
@@ -210,6 +215,10 @@ public sealed class LibraryWriter(
             };
             await library.WriteSidecarAsync(directory, merged, cancellationToken);
 
+            // What this person marked in the other book is about the work, so it comes along.
+            // Before the other book goes: its rows and its file go with it.
+            await highlights.MoveAsync(other.Id, target.Id, sharedWithOthers ? owner : null, directory, cancellationToken);
+
             if (!sharedWithOthers)
             {
                 if (!string.IsNullOrEmpty(other.DirectoryPath))
@@ -341,6 +350,8 @@ public sealed class LibraryWriter(
             var inspection = format == "epub" ? EpubReader.Inspect(stagedPath) : null;
             var sidecar = BuildSidecar(inspection?.Metadata, fileName, titleOverride, authorOverride) with
             {
+                // The same file again is the same book again, with what was marked in it.
+                Id = await highlights.FormerIdAsync([], null, [sha], cancellationToken) ?? Guid.NewGuid(),
                 Owners = [new SidecarOwner(owner, DateTimeOffset.UtcNow)]
             };
 
@@ -369,6 +380,11 @@ public sealed class LibraryWriter(
             var placed = sidecar with { Files = placement.Files, CoverPath = placement.CoverPath };
             var existing = await indexer.FindForAsync(placed.Id, placement.DirectoryPath, cancellationToken);
             var indexed = await indexer.IndexAsync(placed, placement.DirectoryPath, existing, cancellationToken);
+
+            if (indexed.WasNew)
+            {
+                await highlights.RestoreAsync(indexed.Book.Id, placement.DirectoryPath, cancellationToken);
+            }
 
             logger.LogInformation("uploaded {Title} filed as {Directory}", placed.Title, placement.DirectoryPath);
             return new ImportResult(indexed.Book.Id, placed.Title, false, null);

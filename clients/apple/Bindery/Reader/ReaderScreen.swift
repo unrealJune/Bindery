@@ -66,7 +66,7 @@ private struct ReaderContent: View {
                 // on screen does not run the frames its layout waits for.
                 palette.backgroundColor
                     .ignoresSafeArea()
-                    .opacity(reader.chapterShown ? 0 : 1)
+                    .opacity(reader.chapterShown || reader.paperShown ? 0 : 1)
                     .allowsHitTesting(false)
 
                 chrome
@@ -80,7 +80,25 @@ private struct ReaderContent: View {
                 )
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, max(insets.bottom, 10) - 4)
+                    // While text is selected the book scrolls under here, and is all there is.
+                    .opacity(reader.unrolled ? 0 : 1)
+                    .allowsHitTesting(!reader.unrolled)
+                    .animation(.smooth(duration: 0.2), value: reader.unrolled)
                     .ignoresSafeArea(edges: .bottom)
+
+                #if os(iOS)
+                // The book stays in full view behind the text settings, to see them take
+                // effect, but a touch on it only puts them away.
+                if showingText {
+                    Color.clear
+                        .contentShape(.rect)
+                        .ignoresSafeArea()
+                        .gesture(DragGesture(minimumDistance: 0).onEnded { _ in showingText = false })
+                        .accessibilityLabel("Close Text and Theme")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { showingText = false }
+                }
+                #endif
             }
             .onChange(of: Appearance(settings: settings, palette: palette, top: insets.top, bottom: insets.bottom), initial: true) { _, appearance in
                 appearance.apply(to: reader.web)
@@ -111,8 +129,21 @@ private struct ReaderContent: View {
         .navigationSubtitle(reader.chapterTitle ?? "")
         .toolbar { macToolbar }
         #endif
+        // Made here, or brought by a sync: either way the shelf has it, and the page follows.
+        .onChange(of: reader.held) { Task { await reader.placeHighlights() } }
+        .sheet(isPresented: Binding(get: { edited != nil }, set: { if !$0 { reader.editing = nil } })) {
+            if let edited {
+                HighlightEditor(reader: reader, record: edited).id(edited.id)
+                    .presentationDetents([.medium, .large])
+            }
+        }
+        .alert(reader.refusal ?? "", isPresented: Binding(get: { reader.refusal != nil }, set: { if !$0 { reader.refusal = nil } })) {
+            Button("OK") {}
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { reader.flush() }
+            if phase == .background { reader.left() }
+            if phase == .active { reader.returned() }
         }
         .onAppear {
             reader.openExternal = { openURL($0) }
@@ -122,15 +153,12 @@ private struct ReaderContent: View {
         }
     }
 
+    private var edited: HighlightRecord? { reader.editing.flatMap { id in reader.held.first { $0.id == id } } }
+
     /// The book's pages: paper that curls, or the web view turning its own.
-    @ViewBuilder
     private func page(_ settings: ReaderSettings, _ palette: ReaderPalette) -> some View {
         #if os(iOS)
-        if settings.pageTurn == .curl {
-            PageCurlView(curl: reader.curl, paper: palette.backgroundColor)
-        } else {
-            ReaderWebView(web: reader.web)
-        }
+        PagesView(curl: reader.curl, paper: palette.backgroundColor, curls: settings.pageTurn == .curl && !reader.unrolled)
         #else
         ReaderWebView(web: reader.web)
         #endif
@@ -190,6 +218,9 @@ private struct ReaderContent: View {
                 .keyboardShortcut("]", modifiers: .command)
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            Button("Highlight", systemImage: "highlighter") { reader.web.takeSelection(withNote: false) }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .help("Highlight the selected text")
             Button("Contents", systemImage: "list.bullet") { showingContents.toggle() }
                 .keyboardShortcut("t", modifiers: .command)
                 .popover(isPresented: $showingContents, arrowEdge: .bottom) {
@@ -250,6 +281,16 @@ private struct Appearance: Equatable {
         #endif
     }
 
+    /// What the foot of the page needs above the safe area. On iOS its buttons stand 40
+    /// points into the page when they are shown, and the text should end clear of them.
+    private var foot: CGFloat {
+        #if os(iOS)
+        52
+        #else
+        26
+        #endif
+    }
+
     func apply(to web: ReaderWeb) {
         // A Mac scales text by zooming the page, which scales CSS pixels with it; lengths
         // meant in points are divided back.
@@ -280,7 +321,7 @@ private struct Appearance: Equatable {
             "selection": palette.selection,
             "margin": (Double(settings.margin) / zoom).rounded(),
             "top": (Double(top + 36) / zoom).rounded(), // room for the title line under the island
-            "bottom": (Double(max(bottom, 10) + 46) / zoom).rounded(), // clear of the foot row and its buttons
+            "bottom": (Double(max(bottom, 10) + foot) / zoom).rounded(),
         ], zoom: zoom, background: palette.backgroundColor, paged: settings.paginated)
     }
 }

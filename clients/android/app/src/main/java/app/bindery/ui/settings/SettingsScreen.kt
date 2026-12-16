@@ -70,6 +70,7 @@ fun SettingsScreen(onBack: () -> Unit, onPair: () -> Unit, onUnpaired: () -> Uni
     val settings by graph.prefs.sync.collectAsState(initial = SyncSettings())
     val lastSync by graph.prefs.lastSyncAt.collectAsState(initial = null)
     val sync by graph.sync.state.collectAsState()
+    val unsent by graph.db.highlights().observeUnsent().collectAsState(initial = 0)
 
     SettingsContent(
         pairing, settings, lastSync, sync, onBack, onPair,
@@ -84,6 +85,9 @@ fun SettingsScreen(onBack: () -> Unit, onPair: () -> Unit, onUnpaired: () -> Uni
                 }
             }
         },
+        unsent = unsent,
+        // Last chance to send them, while the question is on screen.
+        onAskUnpair = { graph.scope.launch { graph.sync.pushReading() } },
         onUnpair = {
             scope.launch {
                 SyncWorker.cancelAll(context)
@@ -92,6 +96,13 @@ fun SettingsScreen(onBack: () -> Unit, onPair: () -> Unit, onUnpaired: () -> Uni
             }
         },
     )
+}
+
+/** What unpairing would lose, or null when that is nothing. */
+internal fun unsentWarning(count: Int): String? = when (count) {
+    0 -> null
+    1 -> "1 highlight has not reached the server and will be lost."
+    else -> "$count highlights have not reached the server and will be lost."
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -106,6 +117,8 @@ fun SettingsContent(
     onSync: () -> Unit,
     onUpdate: (SyncSettings) -> Unit,
     onUnpair: () -> Unit,
+    unsent: Int = 0,
+    onAskUnpair: () -> Unit = {},
 ) {
     var confirmUnpair by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
@@ -172,7 +185,7 @@ fun SettingsContent(
                                     Text("Sync now", modifier = Modifier.padding(start = ButtonDefaults.IconSpacing))
                                 }
                             }
-                            TextButton(onClick = { confirmUnpair = true }) { Text("Unpair") }
+                            TextButton(onClick = { onAskUnpair(); confirmUnpair = true }) { Text("Unpair") }
                         }
                     }
                 }
@@ -215,7 +228,12 @@ fun SettingsContent(
         AlertDialog(
             onDismissRequest = { confirmUnpair = false },
             title = { Text("Unpair this device?") },
-            text = { Text("Every downloaded book is removed from this device. Nothing changes on the server, and reading positions already synced are kept there.") },
+            text = {
+                Text(
+                    "Every downloaded book is removed from this device. Nothing changes on the server, and what is already synced is kept there." +
+                        unsentWarning(unsent)?.let { "\n\n$it" }.orEmpty(),
+                )
+            },
             confirmButton = { TextButton(onClick = { confirmUnpair = false; onUnpair() }) { Text("Unpair") } },
             dismissButton = { TextButton(onClick = { confirmUnpair = false }) { Text("Keep") } },
         )

@@ -6,7 +6,7 @@ Run workflow*). Each build is uploaded to the internal app-distribution server o
 ephemeral Tailscale node, and the install links are posted to a private Discord channel.
 
 That server is the builds storefront: sign-in-gated, it lists builds and installs them through
-short-lived links. After the uploads the notify job tells it which commit of `main` each one is
+short-lived links. After the uploads the notify job tells it which branch and commit each one is
 (`scripts/ci/register-storefront-build.sh`), so they appear under Bindery there.
 
 The repository is public, so its logs are too. Signing runs through `scripts/ci/fastlane-ci.sh`,

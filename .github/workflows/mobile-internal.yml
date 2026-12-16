@@ -142,12 +142,6 @@ jobs:
           BRANCH_URL: ${{ github.server_url }}/${{ github.repository }}/tree/${{ github.ref_name }}
         run: |
           set -euo pipefail
-          # The storefront has one branch lane per app, and it is main's. A run started by hand
-          # from another branch still uploads and posts its links; it just is not listed.
-          if [[ "$BRANCH" != "main" ]]; then
-            echo "Not main; not listed."
-            exit 0
-          fi
           register() {
             local platform="$1" result="$2" path="$3"
             case "$result" in

@@ -1,0 +1,60 @@
+@page "/readwise"
+@model ReadwiseModel
+@{
+    ViewData["Title"] = "Readwise";
+    var account = Model.Status?.Account;
+}
+
+<header class="page-heading">
+    <div>
+        <h1>Readwise</h1>
+        <p>Send a copy of your highlights and notes to your own Readwise account.</p>
+    </div>
+    <a class="button button-secondary" asp-page="/Highlights"><span>Your highlights</span></a>
+</header>
+
+@if (!Model.Enabled)
+{
+    <div class="empty-state empty-state-wide">
+        <strong>Readwise is switched off on this server.</strong>
+        <span>Whoever runs it can allow it with <code>Bindery:Readwise:Enabled</code>.</span>
+    </div>
+}
+
+@if (Model.Status is { } status)
+{
+    <section class="ledger-section" aria-labelledby="readwise-status">
+        <h2 id="readwise-status">@(account!.NeedsAttention ? "Needs a new token" : "Connected")</h2>
+        @if (account.NeedsAttention)
+        {
+            <p>Readwise no longer accepts the token you gave, so nothing is being sent. Paste a new one below and it carries on where it stopped.</p>
+        }
+        else if (account.Failures > 0 && account.NextAttemptAt is { } next)
+        {
+            <p>Readwise is not answering. Trying again at @next.ToLocalTime().ToString("HH:mm").</p>
+        }
+        <p>
+            @status.Sent sent@(status.Waiting > 0 ? $", {status.Waiting} waiting" : "")@(account.LastSyncAt is { } last ? $" · last sent {last.ToLocalTime():yyyy.MM.dd HH:mm}" : "").
+        </p>
+        <form method="post" asp-page-handler="Disconnect">
+            <button class="text-action danger" type="submit">Disconnect Readwise</button>
+        </form>
+    </section>
+}
+
+@if (Model.Enabled)
+{
+    <section class="ledger-section" aria-labelledby="readwise-token">
+        <h2 id="readwise-token">@(account is null ? "Connect" : "Replace the token")</h2>
+        <p class="readwise-terms">
+            What is sent: the passage, your note, its color, where in the book it is and when you marked it, and the book's title and author.
+            Editing or deleting a highlight in Bindery does the same in Readwise. Changes made in Readwise stay there.
+            The token is encrypted and never shown again.
+        </p>
+        <form method="post" asp-page-handler="Connect" class="token-form">
+            <label for="token">Access token, from <a href="https://readwise.io/access_token" rel="noreferrer noopener" target="_blank">readwise.io/access_token</a></label>
+            <input id="token" name="token" type="password" class="control" autocomplete="off" required maxlength="300" />
+            <button class="button button-primary" type="submit"><span>@(account is null ? "Connect" : "Replace")</span></button>
+        </form>
+    </section>
+}

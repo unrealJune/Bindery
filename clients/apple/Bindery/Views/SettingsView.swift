@@ -32,7 +32,11 @@ struct SettingsView: View {
                         Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { Task { await model.refresh() } }
                             .disabled(model.sync.running)
                     }
-                    Button("Unpair This Device", systemImage: "xmark.circle", role: .destructive) { confirmingUnpair = true }
+                    Button("Unpair This Device", systemImage: "xmark.circle", role: .destructive) {
+                        // Last chance to send them, while the question is on screen.
+                        Task { await model.sync.pushReading() }
+                        confirmingUnpair = true
+                    }
                 } header: {
                     Text("Server")
                 }
@@ -71,7 +75,11 @@ struct SettingsView: View {
             Button("Unpair", role: .destructive) { model.unpair() }
             Button("Keep", role: .cancel) {}
         } message: {
-            Text("Downloaded books are removed from this device.")
+            switch model.shelf.unsentHighlights {
+            case 0: Text("Downloaded books are removed from this device.")
+            case 1: Text("Downloaded books are removed from this device. 1 highlight has not reached the server and will be lost.")
+            case let count: Text("Downloaded books are removed from this device. \(count) highlights have not reached the server and will be lost.")
+            }
         }
     }
 

@@ -103,6 +103,22 @@ public struct BinderyAPI: Sendable {
         return try decode(data)
     }
 
+    /// What has changed since `cursor`, or every highlight when there is none.
+    public func highlights(since cursor: String?) async throws -> HighlightPageDTO {
+        try await get("/client/v1/highlights" + (cursor.map { "?since=\($0)" } ?? ""))
+    }
+
+    public func sendHighlights(_ items: [HighlightWriteDTO]) async throws -> [HighlightResultDTO] {
+        var request = try request("/client/v1/highlights")
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(HighlightBatchDTO(items: items))
+        let (data, response) = try await session.data(for: request)
+        try check(response)
+        let answer: HighlightResultsDTO = try decode(data)
+        return answer.results ?? []
+    }
+
     /// Streams `href` into `target`, returning the lowercase hex SHA-256 of what was written.
     /// The caller verifies it and moves the file into place; this never touches the real copy.
     public func download(_ href: String, to target: URL, onProgress: (@Sendable (Int64) -> Void)? = nil) async throws -> String {

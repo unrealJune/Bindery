@@ -153,6 +153,11 @@ cd clients/android && ./gradlew :app:testDebugUnitTest :app:assembleDebug
 cd clients/apple && (cd BinderyKit && swift test) && Tools/build.sh   # needs Xcode 27+
 ```
 
+```bash
+node --test clients/marks.test.mjs                  # the highlight script both apps share
+cd clients/koplugin && luajit spec/run.lua
+```
+
 The Apple client keeps everything that is not UI in the `BinderyKit` package so it can be
 tested without a simulator; put wire types, sync and EPUB changes there, not in the app.
 
@@ -261,6 +266,25 @@ the strictest about it: a library card is a person's.
   messages enqueues through `NotificationService.EnqueueAsync` and adds its categories to
   `NotificationCategories`. Message text is plain, and subjects are single-line — titles
   come from library data, and a newline in a mail header is header injection.
+
+## Highlights and Readwise
+
+- **Change highlights only through `HighlightService`.** It keeps the index and
+  `bindery.highlights.json` in step; a row written past it is lost or undone by a rescan.
+  Take `ShelfService`'s gate before its gate, never after.
+- **Nothing a person wrote is lost to a change.** `HighlightService` adds it to
+  `bindery.history.jsonl` first. Call `KeepBookAsync` before removing a book, and
+  `RestoreAsync` after filing one that was not there.
+- **A highlight refused with `not_found` stays unsent** in every client. It may exist nowhere else.
+- **Every highlight and Readwise query filters by owner**, like circulation.
+- **A highlight's words are its anchor** (`docs/CLIENT-API.md` §5.2). Never delete one
+  because its passage could not be found.
+- **There are five colors, in `Bindery.Core.Highlights.colors`.** Every client has its own
+  list to match; adding one means all of them, and the spec first.
+- **`marks.js` exists twice, byte for byte** (`clients/android`, `clients/apple`).
+  `node --test clients/marks.test.mjs` fails when they differ.
+- **Readwise is one way.** What to send and what an answer means is `Bindery.Core.Readwise`.
+  The token is sealed to its owner; never log a request body, which is what someone reads.
 
 ## Supplements
 

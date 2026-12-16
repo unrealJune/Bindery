@@ -50,10 +50,33 @@ data class ReaderSettings(
     /** Side margin in dp. */
     val margin: Int = 24,
     val justify: Boolean = false,
+    /** Break long words at line ends. Separate from justify: ragged text hyphenates too. */
+    val hyphenate: Boolean = true,
+    /** Every stroke heavier, for low-contrast screens and tired eyes. */
+    val bold: Boolean = false,
+    /** Extra space in em; null leaves the book's own. */
+    val letterSpacing: Float? = null,
+    val wordSpacing: Float? = null,
+    /** Space after each paragraph in em; null leaves the book's own. */
+    val paragraphSpacing: Float? = null,
+    /** First-line indent in em; null leaves the book's own. */
+    val paragraphIndent: Float? = null,
     val paginated: Boolean = true,
     val keepScreenOn: Boolean = true,
     val volumeKeys: Boolean = true,
-)
+    /** The colour the next highlight is made in: the last one chosen. */
+    val highlightColor: String = "yellow",
+) {
+    /** Nothing set that changes how the book lays out its own text. */
+    val usesBookLayout: Boolean
+        get() = font == ReaderFont.PUBLISHER && lineHeight == 0f && letterSpacing == null && wordSpacing == null &&
+            paragraphSpacing == null && paragraphIndent == null && !bold
+
+    fun bookLayout() = copy(
+        font = ReaderFont.PUBLISHER, lineHeight = 0f, letterSpacing = null, wordSpacing = null,
+        paragraphSpacing = null, paragraphIndent = null, bold = false,
+    )
+}
 
 class Prefs(private val context: Context) {
 
@@ -82,9 +105,16 @@ class Prefs(private val context: Context) {
             lineHeight = p[R_LINE] ?: defaults.lineHeight,
             margin = p[R_MARGIN] ?: defaults.margin,
             justify = p[R_JUSTIFY] ?: defaults.justify,
+            hyphenate = p[R_HYPHENATE] ?: defaults.hyphenate,
+            bold = p[R_BOLD] ?: defaults.bold,
+            letterSpacing = p[R_LETTER],
+            wordSpacing = p[R_WORD],
+            paragraphSpacing = p[R_PARA],
+            paragraphIndent = p[R_INDENT],
             paginated = p[R_PAGINATED] ?: defaults.paginated,
             keepScreenOn = p[R_AWAKE] ?: defaults.keepScreenOn,
             volumeKeys = p[R_VOLUME] ?: defaults.volumeKeys,
+            highlightColor = p[R_HIGHLIGHT] ?: defaults.highlightColor,
         )
     }.distinctUntilChanged()
 
@@ -95,6 +125,9 @@ class Prefs(private val context: Context) {
     suspend fun syncNow(): SyncSettings = sync.first()
     suspend fun libraryRevision(): String? = context.store.data.first()[REVISION]
 
+    suspend fun highlightCursor(): String? = context.store.data.first()[HIGHLIGHTS]
+    suspend fun setHighlightCursor(cursor: String) = context.store.edit { it[HIGHLIGHTS] = cursor }
+
     suspend fun pair(url: String, token: String, session: SessionDto) = context.store.edit {
         it[SERVER] = url
         it[TOKEN] = token
@@ -103,11 +136,12 @@ class Prefs(private val context: Context) {
         session.device.name?.let { name -> it[DEVICE] = name } ?: it.remove(DEVICE)
         it[REJECTED] = false
         it.remove(REVISION)
+        it.remove(HIGHLIGHTS)
         it.remove(LAST_SYNC)
     }
 
     suspend fun unpair() = context.store.edit {
-        listOf(SERVER, TOKEN, SERVER_NAME, ACCOUNT, DEVICE, REVISION).forEach { key -> it.remove(key) }
+        listOf(SERVER, TOKEN, SERVER_NAME, ACCOUNT, DEVICE, REVISION, HIGHLIGHTS).forEach { key -> it.remove(key) }
         it.remove(REJECTED)
         it.remove(LAST_SYNC)
     }
@@ -133,9 +167,14 @@ class Prefs(private val context: Context) {
         it[R_LINE] = settings.lineHeight
         it[R_MARGIN] = settings.margin
         it[R_JUSTIFY] = settings.justify
+        it[R_HYPHENATE] = settings.hyphenate
+        it[R_BOLD] = settings.bold
+        listOf(R_LETTER to settings.letterSpacing, R_WORD to settings.wordSpacing, R_PARA to settings.paragraphSpacing, R_INDENT to settings.paragraphIndent)
+            .forEach { (key, value) -> if (value == null) it.remove(key) else it[key] = value }
         it[R_PAGINATED] = settings.paginated
         it[R_AWAKE] = settings.keepScreenOn
         it[R_VOLUME] = settings.volumeKeys
+        it[R_HIGHLIGHT] = settings.highlightColor
     }
 
     private inline fun <reified T : Enum<T>> enumOr(name: String?, fallback: T): T =
@@ -149,6 +188,7 @@ class Prefs(private val context: Context) {
         val DEVICE = stringPreferencesKey("device")
         val REJECTED = booleanPreferencesKey("rejected")
         val REVISION = stringPreferencesKey("library_revision")
+        val HIGHLIGHTS = stringPreferencesKey("highlight_cursor")
         val LAST_SYNC = longPreferencesKey("last_sync")
         val ASKED_NOTIFY = booleanPreferencesKey("asked_notify")
         val DOWNLOAD_ALL = booleanPreferencesKey("download_all")
@@ -161,9 +201,16 @@ class Prefs(private val context: Context) {
         val R_LINE = floatPreferencesKey("reader_line")
         val R_MARGIN = intPreferencesKey("reader_margin")
         val R_JUSTIFY = booleanPreferencesKey("reader_justify")
+        val R_HYPHENATE = booleanPreferencesKey("reader_hyphenate")
+        val R_BOLD = booleanPreferencesKey("reader_bold")
+        val R_LETTER = floatPreferencesKey("reader_letter")
+        val R_WORD = floatPreferencesKey("reader_word")
+        val R_PARA = floatPreferencesKey("reader_paragraph")
+        val R_INDENT = floatPreferencesKey("reader_indent")
         val R_PAGINATED = booleanPreferencesKey("reader_paginated")
         val R_AWAKE = booleanPreferencesKey("reader_awake")
         val R_VOLUME = booleanPreferencesKey("reader_volume")
+        val R_HIGHLIGHT = stringPreferencesKey("reader_highlight")
     }
 }
 

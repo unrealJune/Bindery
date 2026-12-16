@@ -1,6 +1,7 @@
 using Bindery.Core;
 using Bindery.Host.Configuration;
 using Bindery.Host.Data;
+using Bindery.Host.Highlights;
 using Bindery.Host.Library;
 using Bindery.Host.Notifications;
 using Bindery.Host.Plugins;
@@ -28,6 +29,7 @@ public sealed class DownloadRunner(
     BookIndexer indexer,
     ShelfService shelves,
     BookSources sources,
+    HighlightService highlights,
     NotificationService notifications,
     IOptions<BinderyOptions> options,
     ILogger<DownloadRunner> logger)
@@ -313,8 +315,14 @@ public sealed class DownloadRunner(
                     await db.Entry(existing).Collection(book => book.Supplements).LoadAsync(cancellationToken);
                 }
 
-                var sidecar = BuildSidecar(metadata, descriptor.Name, existing, job) with
+                var described = BuildSidecar(metadata, descriptor.Name, existing, job);
+                var sidecar = described with
                 {
+                    // One that was here before comes back as the book it was.
+                    Id = existing?.Id
+                        ?? await highlights.FormerIdAsync(
+                            [job.Url, metadata.SourceUrl.OrNull()], metadata.SourceId.OrNull(), [], cancellationToken)
+                        ?? described.Id,
                     Owners = owners,
                     Supplements = SupplementsAfter(existing, supplemented.Ran)
                 };
@@ -322,6 +330,11 @@ public sealed class DownloadRunner(
 
                 var placed = sidecar with { Files = placement.Files, CoverPath = placement.CoverPath };
                 indexed = await indexer.IndexAsync(placed, placement.DirectoryPath, existing, cancellationToken);
+
+                if (indexed.WasNew)
+                {
+                    await highlights.RestoreAsync(indexed.Book.Id, placement.DirectoryPath, cancellationToken);
+                }
             }
 
             job.BookId = indexed.Book.Id;

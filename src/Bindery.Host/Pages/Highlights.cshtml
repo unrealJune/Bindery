@@ -1,0 +1,76 @@
+@page "/highlights"
+@model HighlightsModel
+@{
+    ViewData["Title"] = "Highlights";
+    var query = Model.Query ?? string.Empty;
+}
+
+<header class="page-heading">
+    <div>
+        <h1>Your highlights</h1>
+        <p>What you marked and wrote while reading, from every device. Only you can see these.</p>
+        <p><a asp-page="/KeptHighlights">Deleted and earlier versions</a></p>
+    </div>
+    <a class="button button-secondary" asp-page="/Library"><span>Back to shelf</span></a>
+</header>
+
+<section class="ledger-section">
+    <form class="register-search" method="get">
+        <label for="q">Search</label>
+        <div class="register-search-row">
+            <input id="q" name="q" class="control control-large" value="@query" placeholder="A passage, a note, or a book title…" />
+            <button class="button button-primary" type="submit"><span>Search</span></button>
+            @if (query.Length > 0)
+            {
+                <a class="text-action" asp-page="/Highlights">Clear</a>
+            }
+        </div>
+    </form>
+
+    @if (Model.Items.Count == 0)
+    {
+        <div class="empty-state empty-state-wide">
+            @if (query.Length > 0)
+            {
+                <strong>No highlight matches that.</strong>
+            }
+            else
+            {
+                <strong>Nothing highlighted yet.</strong>
+                <span>Select a passage in a Bindery reading app and it appears here.</span>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="highlight-list">
+            @foreach (var item in Model.Items)
+            {
+                <partial name="_Highlight" model="new HighlightCard(item, ShowBook: true)" />
+            }
+        </div>
+
+        @if (Model.PageCount > 1)
+        {
+            <nav class="pager" aria-label="Highlight pages">
+                @if (Model.PageIndex > 0)
+                {
+                    <a class="text-action" asp-page="/Highlights" asp-route-q="@query" asp-route-p="@(Model.PageIndex - 1)">‹ Newer</a>
+                }
+                else
+                {
+                    <span class="pager-inert">‹ Newer</span>
+                }
+                <span class="pager-position">@(Model.PageIndex + 1) / @Model.PageCount</span>
+                @if (Model.PageIndex + 1 < Model.PageCount)
+                {
+                    <a class="text-action" asp-page="/Highlights" asp-route-q="@query" asp-route-p="@(Model.PageIndex + 1)">Older ›</a>
+                }
+                else
+                {
+                    <span class="pager-inert">Older ›</span>
+                }
+            </nav>
+        }
+    }
+</section>

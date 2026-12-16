@@ -1,6 +1,7 @@
 using Bindery.Core;
 using Bindery.Host.Catalog;
 using Bindery.Host.Downloads;
+using Bindery.Host.Highlights;
 using Bindery.Host.Library;
 using Bindery.Host.Plugins;
 using Bindery.Host.Security;
@@ -18,7 +19,8 @@ public sealed class BookModel(
     PluginRegistry registry,
     SourceLabels sources,
     UpdateHealth updateHealth,
-    SupplementSetup setup) : PageModel
+    SupplementSetup setup,
+    HighlightService highlights) : PageModel
 {
     public Domain.Book Book { get; private set; } = default!;
 
@@ -26,6 +28,9 @@ public sealed class BookModel(
     public string SourceLabel => sources.For(Book.SourcePlugin);
 
     public IReadOnlyList<Data.DownloadJobEntity> History { get; private set; } = [];
+
+    /// <summary>What this person marked in the book, in reading order.</summary>
+    public IReadOnlyList<Data.HighlightEntity> Highlights { get; private set; } = [];
 
     /// <summary>Every place this book can be fetched from, the followed one first.</summary>
     public IReadOnlyList<SourceView> Sources { get; private set; } = [];
@@ -74,6 +79,7 @@ public sealed class BookModel(
         History = await downloads.ForBookAsync(Person.Of(User), id, 50, cancellationToken);
 
         var owner = Identity.SubjectOf(User);
+        Highlights = await highlights.ForBookAsync(owner, id, cancellationToken);
         Sources = await bookSources.ListAsync(owner, id, cancellationToken);
         Duplicates = await bookSources.DuplicatesAsync(owner, id, cancellationToken);
         Shelf = [.. (await bookSources.ShelfAsync(owner, cancellationToken)).Where(entry => entry.Id != id)];

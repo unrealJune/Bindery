@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
@@ -23,7 +24,12 @@ import app.bindery.sync.SyncState
 import app.bindery.ui.book.BookContent
 import app.bindery.ui.library.LibraryContent
 import app.bindery.ui.pair.PairContent
+import app.bindery.data.HighlightRow
+import app.bindery.ui.reader.HighlightEditor
+import app.bindery.ui.reader.HighlightList
+import app.bindery.ui.reader.PlacedHighlight
 import app.bindery.ui.reader.ReaderChrome
+import app.bindery.ui.reader.ReaderFoot
 import app.bindery.ui.reader.TextSettings
 import app.bindery.ui.settings.SettingsContent
 import app.bindery.ui.theme.BinderyTheme
@@ -104,14 +110,48 @@ class ScreensTest {
                 style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 28.dp, vertical = 150.dp),
             )
             ReaderChrome(
-                true, "The Lanterns of Saltmarsh", "Chapter 132: The Last Lamp", 0.62, true, true, { "Chapter 132: The Last Lamp" },
-                "Kobo is at 71%", {}, {}, {}, {}, {}, {}, {},
+                true, "The Lanterns of Saltmarsh", "Chapter 132: The Last Lamp", true, true,
+                "Kobo is at 71%", {}, {}, {}, {}, {}, {},
+            )
+            ReaderFoot(
+                total = 0.62, page = 3, pages = 9, paged = true,
+                color = MaterialTheme.colorScheme.onSurface, link = MaterialTheme.colorScheme.primary,
+                returnTo = 0.18, chapterAt = { "Chapter 132" },
+                onTap = {}, onBack = {}, onScrubStart = {}, onScrub = {}, onScrubEnd = {}, onSeek = {},
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+            )
+        }
+    }
+
+    /** The quiet foot alone, as it sits under the text while reading. */
+    @Test fun readerFoot() = once("reader-foot", false) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            ReaderFoot(
+                total = 0.62, page = 3, pages = 9, paged = true,
+                color = MaterialTheme.colorScheme.onSurface, link = MaterialTheme.colorScheme.primary,
+                returnTo = 0.18, chapterAt = { "Chapter 132" },
+                onTap = {}, onBack = {}, onScrubStart = {}, onScrub = {}, onScrubEnd = {}, onSeek = {},
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
             )
         }
     }
 
     @Test fun readerLight() = once("reader", false) { Page(false) }
     @Test fun readerDark() = once("reader", true) { Page(true) }
+
+    private fun marked(id: String, color: String, text: String, note: String?, chapter: Int?) = PlacedHighlight(
+        HighlightRow(id, "1", text, note, color, null, null, null, chapter ?: 0, 0.1, 0.1, "Chapter ${chapter ?: 9}", now, now), chapter,
+    )
+
+    private val marks = listOf(
+        marked("a", "yellow", "Every evening the count came up one short.", null, 3),
+        marked("b", "blue", "She set the ladder against the post and climbed, and did not look down at the water.", "First time she goes up alone.", 12),
+        marked("c", "pink", "The keeper's name was never Tobias.", "Retconned?", null),
+    )
+
+    @Test fun highlights() = once("highlights", false) { HighlightList(marks) {} }
+    @Test fun highlightsDark() = once("highlights", true) { HighlightList(marks) {} }
+    @Test fun highlightEditor() = once("highlight-editor", false) { HighlightEditor(marks[1].row, { _, _ -> }, {}) }
 
     @Test fun textSettings() = once("text-settings", false) {
         TextSettings(ReaderSettings(theme = ReaderTheme.SEPIA), readerPalette(ReaderTheme.SEPIA, MaterialTheme.colorScheme, false)) {}

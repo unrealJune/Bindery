@@ -64,8 +64,9 @@ struct ReaderFoot: View {
                 if expanded { scrubber } else { quiet }
             }
             .gesture(holdOrTap)
-            // Clear of the buttons when they are there.
-            .padding(.leading, controls ? 52 : 0)
+            // Clear of the buttons when they are there, and still in the middle of the page
+            // unless the way back needs the room.
+            .padding(.leading, controls ? (reader.returnPoint == nil ? 102 : 52) : 0)
             .padding(.trailing, controls ? 102 : 0)
         }
         .padding(.horizontal, 14)

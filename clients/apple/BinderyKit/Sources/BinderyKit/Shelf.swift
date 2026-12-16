@@ -11,6 +11,10 @@ import Observation
 public final class Shelf {
     public private(set) var books: [BookRecord] = []
     public private(set) var positions: [String: PositionRecord] = [:]
+    /// By id, deletions not yet sent included.
+    public private(set) var highlights: [String: HighlightRecord] = [:]
+    /// Where the last sync of highlights stopped; nil to ask for all of them.
+    public private(set) var highlightCursor: String?
     public private(set) var pairing: Pairing?
     public private(set) var libraryRevision: String?
     public private(set) var lastSyncAt: Date?
@@ -31,6 +35,8 @@ public final class Shelf {
         var lastSyncAt: Date?
         var syncSettings: SyncSettings?
         var readerSettings: ReaderSettings?
+        var highlights: [HighlightRecord]?
+        var highlightCursor: String?
     }
 
     public init(directory: URL, vault: TokenVault) {
@@ -47,6 +53,8 @@ public final class Shelf {
             lastSyncAt = snapshot.lastSyncAt
             syncSettings = snapshot.syncSettings ?? SyncSettings()
             readerSettings = snapshot.readerSettings ?? ReaderSettings()
+            highlights = Dictionary((snapshot.highlights ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            highlightCursor = snapshot.highlightCursor
         }
         loading = false
     }
@@ -67,6 +75,10 @@ public final class Shelf {
     }
 
     public func pair(server: URL, token: String, session: SessionDTO) {
+        // The same person pairing with the same server again keeps the highlights they made:
+        // what they wrote while the old token was refused is nowhere but here.
+        if !isSamePairing(server: server, session: session) { highlights = [:] }
+        highlightCursor = nil
         vault.write(token)
         books = []
         positions = [:]
@@ -86,6 +98,8 @@ public final class Shelf {
         pairing = nil
         books = []
         positions = [:]
+        highlights = [:]
+        highlightCursor = nil
         libraryRevision = nil
         lastSyncAt = nil
         files.clear()
@@ -181,6 +195,80 @@ public final class Shelf {
         return true
     }
 
+    // ------------------------------------------------------------------ highlights
+
+    /// A book's highlights, in no particular order: where they are is the open file's to say.
+    public func highlights(in bookID: String) -> [HighlightRecord] {
+        highlights.values.filter { $0.bookID == bookID && !$0.deleted }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+    }
+
+    public var dirtyHighlights: [HighlightRecord] { highlights.values.filter(\.dirty).sorted { $0.modifiedAt < $1.modifiedAt } }
+
+    /// How many are nowhere but here, for saying so before they are forgotten.
+    public var unsentHighlights: Int { highlights.values.count { $0.dirty && !$0.deleted } }
+
+    /// Whether pairing like this keeps the highlights here: the same person, the same server.
+    public func isSamePairing(server: URL, session: SessionDTO) -> Bool {
+        pairing?.serverURL == server.absoluteString && pairing?.accountName == session.account?.displayName
+    }
+
+    public func add(_ highlight: HighlightRecord) {
+        highlights[highlight.id] = highlight
+        changed()
+    }
+
+    /// Changes a highlight's colour and note. Saying again what it already says is not a change.
+    public func changeHighlight(_ id: String, color: String, note: String, at: Date = .now) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let written = trimmed.isEmpty ? nil : trimmed
+        guard var held = highlights[id], !held.deleted, held.color != color || held.note != written else { return }
+        held.color = color
+        held.note = written
+        touch(&held, at)
+    }
+
+    /// Kept as a deletion until the server has been told.
+    public func deleteHighlight(_ id: String, at: Date = .now) {
+        guard var held = highlights[id], !held.deleted else { return }
+        held.deleted = true
+        touch(&held, at)
+    }
+
+    private func touch(_ highlight: inout HighlightRecord, _ at: Date) {
+        // Just after the last change, when that came from a device whose clock is ahead.
+        highlight.modifiedAt = max(at, highlight.modifiedAt.addingTimeInterval(0.001))
+        highlight.dirty = true
+        add(highlight)
+    }
+
+    /// What the server answered about a change sent to it. One changed again in the
+    /// meantime is left as it is: that change is still to be sent.
+    func settle(_ sent: HighlightRecord, _ result: HighlightResultDTO) {
+        guard highlights[sent.id]?.modifiedAt == sent.modifiedAt else { return }
+        if result.status == "superseded", let theirs = result.highlight?.record() {
+            highlights[sent.id] = theirs.deleted ? nil : theirs
+        } else if sent.deleted {
+            highlights[sent.id] = nil
+        } else if result.status == "not_found" {
+            // Its book is not on the shelf, which may change; until then this is the only
+            // copy (CLIENT-API.md §5.4).
+            return
+        } else {
+            // Stored, or refused as it is: either way there is nothing left to send.
+            highlights[sent.id]?.dirty = false
+        }
+        changed()
+    }
+
+    /// Changes made elsewhere. One changed here and not yet sent is never overwritten.
+    func receive(_ changes: [HighlightRecord], cursor: String) {
+        for remote in changes where highlights[remote.id]?.dirty != true {
+            highlights[remote.id] = remote.deleted ? nil : remote
+        }
+        highlightCursor = cursor
+        changed()
+    }
+
     public func setLastSync(_ at: Date) {
         lastSyncAt = at
         changed()
@@ -208,7 +296,8 @@ public final class Shelf {
         saving = nil
         let snapshot = Snapshot(
             books: books, positions: Array(positions.values), pairing: pairing, libraryRevision: libraryRevision,
-            lastSyncAt: lastSyncAt, syncSettings: syncSettings, readerSettings: readerSettings
+            lastSyncAt: lastSyncAt, syncSettings: syncSettings, readerSettings: readerSettings,
+            highlights: Array(highlights.values), highlightCursor: highlightCursor
         )
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? data.write(to: stateURL, options: .atomic)

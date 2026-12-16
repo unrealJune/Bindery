@@ -6,6 +6,7 @@ import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Embedded
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
@@ -13,6 +14,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -71,6 +74,34 @@ data class PositionRow(
     val deviceName: String? = null,
     /** A position from a reader that does not speak locators: only the percentage is real. */
     @ColumnInfo(defaultValue = "0") val approximate: Boolean = false,
+)
+
+/**
+ * A passage the person marked (docs/CLIENT-API.md §5), from any of their devices.
+ *
+ * Not tied to a book row: the server lists highlights for books that have left the shelf,
+ * and a book put back has them again.
+ */
+@Entity(tableName = "highlights", indices = [Index("bookId")])
+data class HighlightRow(
+    @PrimaryKey val id: String,
+    val bookId: String,
+    val text: String,
+    val note: String?,
+    val color: String,
+    val before: String?,
+    val after: String?,
+    val href: String?,
+    val spineIndex: Int,
+    val progression: Double,
+    val totalProgression: Double,
+    val chapter: String?,
+    val createdAt: Long,
+    val modifiedAt: Long,
+    /** Deleted here, and kept only until the server has been told. */
+    val deleted: Boolean = false,
+    /** Changed here and not yet sent. */
+    val dirty: Boolean = true,
 )
 
 data class BookWithPosition(
@@ -156,20 +187,62 @@ interface PositionDao {
     suspend fun clear()
 }
 
+@Dao
+interface HighlightDao {
+    @Query("SELECT * FROM highlights WHERE bookId = :bookId AND deleted = 0 ORDER BY totalProgression, createdAt")
+    fun observe(bookId: String): Flow<List<HighlightRow>>
+
+    @Query("SELECT * FROM highlights WHERE id = :id")
+    suspend fun find(id: String): HighlightRow?
+
+    @Query("SELECT * FROM highlights WHERE dirty = 1 ORDER BY modifiedAt")
+    suspend fun dirty(): List<HighlightRow>
+
+    /** How many are nowhere but here, for saying so before they are forgotten. */
+    @Query("SELECT COUNT(*) FROM highlights WHERE dirty = 1 AND deleted = 0")
+    fun observeUnsent(): Flow<Int>
+
+    @Upsert
+    suspend fun upsert(row: HighlightRow)
+
+    /** Only if it was not changed again in the meantime: that change is still to be sent. */
+    @Query("UPDATE highlights SET dirty = 0 WHERE id = :id AND modifiedAt = :modifiedAt")
+    suspend fun markSent(id: String, modifiedAt: Long)
+
+    @Query("DELETE FROM highlights WHERE id = :id")
+    suspend fun delete(id: String)
+
+    @Query("DELETE FROM highlights")
+    suspend fun clear()
+}
+
 class Converters {
     // The unit separator cannot appear in a name or a tag, so no escaping is needed.
     @TypeConverter fun fromList(value: List<String>): String = value.joinToString("\u001f")
     @TypeConverter fun toList(value: String): List<String> = if (value.isEmpty()) emptyList() else value.split("\u001f")
 }
 
-@Database(entities = [BookRow::class, PositionRow::class], version = 1, exportSchema = true)
+@Database(entities = [BookRow::class, PositionRow::class, HighlightRow::class], version = 2, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class BinderyDb : RoomDatabase() {
     abstract fun books(): BookDao
     abstract fun positions(): PositionDao
+    abstract fun highlights(): HighlightDao
 
     companion object {
         fun open(context: Context): BinderyDb =
-            Room.databaseBuilder(context, BinderyDb::class.java, "bindery.db").build()
+            Room.databaseBuilder(context, BinderyDb::class.java, "bindery.db").addMigrations(ADD_HIGHLIGHTS).build()
+
+        val ADD_HIGHLIGHTS = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS `highlights` (`id` TEXT NOT NULL, `bookId` TEXT NOT NULL, `text` TEXT NOT NULL,
+                       `note` TEXT, `color` TEXT NOT NULL, `before` TEXT, `after` TEXT, `href` TEXT, `spineIndex` INTEGER NOT NULL,
+                       `progression` REAL NOT NULL, `totalProgression` REAL NOT NULL, `chapter` TEXT, `createdAt` INTEGER NOT NULL,
+                       `modifiedAt` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, `dirty` INTEGER NOT NULL, PRIMARY KEY(`id`))""",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_highlights_bookId` ON `highlights` (`bookId`)")
+            }
+        }
     }
 }

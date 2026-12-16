@@ -159,6 +159,8 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
     /// Ignored (and kept as it was) when `paginated` is false.
     public var pageTurn = PageTurn.standard
     public var keepScreenOn = true
+    /// The colour the next highlight is made in: the last one chosen.
+    public var highlightColor = HighlightColor.yellow
 
     /// Kept for what was saved before `pageTurn`: paged or not.
     public var paginated: Bool {
@@ -189,7 +191,7 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case theme, font, textScale, lineHeight, margin, justify, hyphenate, bold
         case letterSpacing, wordSpacing, paragraphSpacing, paragraphIndent
-        case pageTurn, paginated, keepScreenOn
+        case pageTurn, paginated, keepScreenOn, highlightColor
     }
 
     public init(from decoder: any Decoder) throws {
@@ -211,6 +213,7 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
         paragraphSpacing = value(.paragraphSpacing, d.paragraphSpacing)
         paragraphIndent = value(.paragraphIndent, d.paragraphIndent)
         keepScreenOn = value(.keepScreenOn, d.keepScreenOn)
+        highlightColor = value(.highlightColor, d.highlightColor)
         if let turn = try? c.decodeIfPresent(PageTurn.self, forKey: .pageTurn) {
             pageTurn = turn
         } else if value(.paginated, true) == false {
@@ -236,6 +239,7 @@ public struct ReaderSettings: Codable, Sendable, Equatable {
         // Still written, so an older version of the app reading this file keeps the mode.
         try c.encode(paginated, forKey: .paginated)
         try c.encode(keepScreenOn, forKey: .keepScreenOn)
+        try c.encode(highlightColor, forKey: .highlightColor)
     }
 }
 
