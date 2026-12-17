@@ -17,9 +17,21 @@ Library then shows the Bindery folder as the shelf.
   `bindery.pair` containing the `bindery://pair?…` link in the reader's documents folder
   (over USB, or with Quick Share via [kindshare](https://github.com/unrealJune/kindshare))
   and it pairs from that and deletes the file.
+- **Choosing books.** Once paired, the shelf is shown as a list to tick, and nothing is
+  downloaded until it has been. *Choose books for this device* opens it again: unticking a
+  book takes it off the device and leaves it in Bindery. Books added to the shelf later stay
+  in Bindery unless *Download books added later, too* is ticked. A device paired before
+  there was a choice keeps getting everything until one is made.
 - **The shelf.** Books are kept in a `Bindery` folder, which becomes KOReader's home
-  folder. New books arrive, a book whose file changed is replaced, a book taken off the
-  shelf is removed. Only EPUBs are fetched.
+  folder. A book whose file changed is replaced, a book taken off the shelf is removed. Only
+  EPUBs are fetched, in a process of their own, so the device can be used meanwhile;
+  *Stop downloading* leaves the rest for the next sync.
+- **Setup waits its turn.** Pairing and choosing books start after ZenOS's own guide and
+  tour are over, and pick up where they were after a restart.
+- **Settings where the interface is.** With ZenOS, Bindery is a section of ZenOS's settings.
+  Without it, it is in KOReader's tools menu. ZenOS has no call for adding a section, so
+  `zen.lua` adds to what it builds (written against 4.4.2); if that cannot be found, the menu is
+  in KOReader's tools as before.
 - **Reading position.** Opening a Bindery book moves to wherever another device left off,
   if that is newer. Closing the book, sleeping the device, and every ten minutes of reading
   record this device's place.
@@ -32,7 +44,7 @@ Library then shows the Bindery folder as the shelf.
   colours become Bindery's five (orange and gray are yellow, olive is green, cyan is blue),
   and Bindery's pink is KOReader's red. Reflowable books only. Deleting one deletes it
   everywhere; losing the book's KOReader settings does not, and they come back.
-- **Only Bindery.** Pairing offers to make Bindery the device's whole library: KOReader
+- **Only Bindery.** Setup ends by offering to make Bindery the device's whole library: KOReader
   opens on the shelf and stays in it, and its other ways of getting books or syncing a
   place (OPDS, Calibre, cloud storage, news, Wallabag, KOSync) are switched off. *Only
   Bindery on this device* in the menu undoes it, putting back exactly what it changed.
@@ -61,7 +73,9 @@ Library then shows the Bindery folder as the shelf.
   books, and hourly on the charger — then turns it off as soon as the sync is done, or
   after 45 seconds if no connection comes. Never below 15% battery off the charger, and
   repeated failures back off up to a day. It never wakes a sleeping device. The rule is
-  one pure function, `policy.lua`; *Turn Wi-Fi on to sync* sets it to when useful, only
+  one pure function, `policy.lua`. It does this silently: KOReader's "Scanning for
+  networks…" and "Connecting to…" messages are for connections someone asked for, and the
+  status bar's Wi-Fi icon shows the rest; *Turn Wi-Fi on to sync* sets it to when useful, only
   while charging, or never.
 - **Telemetry can go to your collector.** If the Bindery server names an OpenTelemetry
   collector (`bindery.clientTelemetryOtlp` in the chart, `docs/CLIENT-API.md` §3.1), the
@@ -89,7 +103,9 @@ way: a host that puts a sign-in page in front of `/client/v1` will not work.
 |---|---|
 | `bindery.koplugin/main.lua` | The plugin: pairing, the menu, when to sync, when to send a position |
 | `bindery.koplugin/binderyapi.lua` | The client API over KOReader's sockets |
-| `bindery.koplugin/shelf.lua` | What a sync must download and remove. Pure |
+| `bindery.koplugin/shelf.lua` | What belongs on this device, and what a sync must download and remove. Pure |
+| `bindery.koplugin/downloader.lua` | One download in a process of its own |
+| `bindery.koplugin/zen.lua` | Bindery's section in ZenOS's settings, and knowing when its guide is showing |
 | `bindery.koplugin/locator.lua` | KOReader's xpointer and pages ↔ the API's locator. Pure |
 | `bindery.koplugin/highlights.lua` | KOReader's annotations ↔ the API's highlights: what was made, changed or deleted on which side. Pure |
 | `bindery.koplugin/annotator.lua` | The open book's annotations: describing one in words, and finding words in the book |

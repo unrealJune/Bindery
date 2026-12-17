@@ -160,13 +160,12 @@ function Api:books()
     return all
 end
 
---- Streams a file link into `path`, by way of a temporary so a cut connection never
--- leaves half a book where a whole one was. Returns the size written.
-function Api:download(href, path, expected_size)
-    local partial = path .. ".part"
+--- Streams a file link into `partial`, a temporary, so a cut connection never leaves half
+-- a book where a whole one was. Returns the size written. `Api.place` finishes the job.
+function Api:fetch(href, partial, expected_size)
     local handle, open_error = io.open(partial, "wb")
     if not handle then
-        return nil, { kind = "server", message = "Could not write to " .. path .. " (" .. tostring(open_error) .. ")." }
+        return nil, { kind = "server", message = "Could not write to " .. partial .. " (" .. tostring(open_error) .. ")." }
     end
 
     local code, why = self:request("GET", href, { sink = ltn12.sink.file(handle), timeouts = FILE })
@@ -184,14 +183,18 @@ function Api:download(href, path, expected_size)
         os.remove(partial)
         return nil, { kind = "network", message = "The download was cut short." }
     end
+    return size
+end
 
+--- Puts a fetched file where the book belongs.
+function Api.place(partial, path)
     os.remove(path)
     local renamed, rename_error = os.rename(partial, path)
     if not renamed then
         os.remove(partial)
         return nil, { kind = "server", message = "Could not save " .. path .. " (" .. tostring(rename_error) .. ")." }
     end
-    return size
+    return true
 end
 
 --- The newest position for a book among this person's devices, or `false` when there is none (§4.4).

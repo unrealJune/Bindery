@@ -37,6 +37,22 @@ do
 
     check("nothing listed removes nothing held by mistake", #Shelf.plan(nil, nil).remove == 0)
 
+    -- choosing what is kept on the device
+    local two = { book("a", "1"), book("b", "2") }
+    local function choosing(held, choice, only_chosen)
+        return Shelf.plan(held, two, function(id) return Shelf.wants(id, choice, held, only_chosen) end)
+    end
+    check("a newly paired device downloads nothing by itself", #choosing({}, nil, true).download == 0)
+    check("a device paired before there was a choice still gets everything", #choosing({}, nil, nil).download == 2)
+    plan = choosing({}, { a = true, b = false }, true)
+    check("only what was ticked arrives", #plan.download == 1 and plan.download[1].book.id == "a" and plan.skipped == 1)
+    plan = choosing({ a = { sha256 = "1" }, b = { sha256 = "2" } }, { a = true, b = false }, true)
+    check("unticking a book takes it off the device", #plan.remove == 1 and plan.remove[1] == "b" and plan.kept == 1)
+    plan = choosing({ b = { sha256 = "old" } }, nil, true)
+    check("a book already here is kept and updated", #plan.remove == 0 and #plan.download == 1 and plan.download[1].reason == "updated")
+    check("a new book follows the rule for later ones", #choosing({}, { a = false }, false).download == 1 and #choosing({}, { a = false }, true).download == 0)
+    check("sizes read like sizes", Shelf.size(0) == "1 KB" and Shelf.size(840000) == "840 KB" and Shelf.size(2340000) == "2.3 MB" and Shelf.size(12400000) == "12 MB")
+
     local name = Shelf.filename({ id = "6f1d2c3b-aaaa", title = 'What: a "day"/night?', authors = { "N. O. Body" } })
     check("file names lose what FAT refuses", name == "What a day night - N. O. Body [6f1d2c3b].epub")
     check("an untitled book still has a name", Shelf.filename({ id = "12345678" }) == "Untitled [12345678].epub")
