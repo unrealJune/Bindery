@@ -45,19 +45,44 @@ function Shelf.filename(book)
 end
 
 --[[--
+Whether a book belongs on this device.
+
+@param choice       id -> true or false, for the books the person has decided about
+@param held         the books on this device
+@param only_chosen  true: a book nobody has decided about stays in Bindery, unless it is
+                    already here. Otherwise everything on the shelf comes.
+]]
+function Shelf.wants(id, choice, held, only_chosen)
+    local chosen = choice and choice[id]
+    if chosen ~= nil then return chosen end
+    return not only_chosen or (held ~= nil and held[id] ~= nil)
+end
+
+--- A file size for a person: "840 KB", "12 MB".
+function Shelf.size(bytes)
+    bytes = tonumber(bytes) or 0
+    if bytes < 1000 * 1000 then return string.format("%d KB", math.max(1, math.ceil(bytes / 1000))) end
+    if bytes < 10 * 1000 * 1000 then return string.format("%.1f MB", bytes / 1000 / 1000) end
+    return string.format("%d MB", math.floor(bytes / 1000 / 1000 + 0.5))
+end
+
+--[[--
 Compares the server's books with the device's.
 
 @param held    table id → { sha256 = …, path = … } for what this device has
 @param listed  array of books as `/client/v1/books` returns them
+@param wanted  function(id) → whether the book belongs on this device; everything does without it
 @return { download = { {book=…, file=…, reason="new"|"updated"} … }, remove = { id … }, kept = n, skipped = n }
 ]]
-function Shelf.plan(held, listed)
+function Shelf.plan(held, listed, wanted)
     local plan = { download = {}, remove = {}, kept = 0, skipped = 0 }
     local seen = {}
 
     for _, book in ipairs(listed or {}) do
         local file = Shelf.epub(book)
-        if file and book.id then
+        if file and book.id and wanted and not wanted(book.id) then
+            plan.skipped = plan.skipped + 1 -- not seen, so a copy that is here is removed
+        elseif file and book.id then
             seen[book.id] = true
             local have = held and held[book.id]
             if not have then

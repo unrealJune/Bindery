@@ -6,7 +6,7 @@ local Device = require("device")
 local logger = require("logger")
 local shots = os.getenv("KO_SHOTS") or "."
 local H = {}
-function H.shot(name) Device.screen:shot(shots .. "/" .. name .. ".png"); logger.info("HARNESS shot", name) end
+function H.shot(name) UIManager:forceRePaint(); Device.screen:shot(shots .. "/" .. name .. ".png"); logger.info("HARNESS shot", name) end
 function H.log(...) logger.info("HARNESS", ...) end
 function H.at(seconds, fn)
     UIManager:scheduleIn(seconds, function()
