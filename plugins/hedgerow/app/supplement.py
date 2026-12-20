@@ -38,6 +38,10 @@ class Result:
     # the book Discord supplied — what the fetch log says about where the book came from.
     ingests: List[Ingest] = field(default_factory=list)
     discord_chapters: int = 0
+    # RFC 3339, set only when a Discord chapter in the book is newer than the update the
+    # primary reported. The site's own date knows nothing of an advance copy, so without
+    # this a book that gained a chapter today still says it was updated weeks ago.
+    updated: Optional[str] = None
 
 
 def apply(store: Store, base_path: str, out_path: str, *, url: str, metadata: dict,
@@ -92,7 +96,31 @@ def apply(store: Store, base_path: str, out_path: str, *, url: str, metadata: di
              work.id, new_count, len(ordered))
     return Result(work=work, new_chapters=new_count, total_chapters=len(ordered),
                   ingests=store.unreported_ingests(work.id),
-                  discord_chapters=sum(1 for c in ordered if c.source == SOURCE_DISCORD))
+                  discord_chapters=sum(1 for c in ordered if c.source == SOURCE_DISCORD),
+                  updated=_updated(ordered, metadata.get("updated")))
+
+
+def _updated(chapters, primary_updated) -> Optional[str]:
+    """When the newest Discord chapter arrived, if that is later than the primary's date.
+
+    None leaves the primary's `updated` standing (protocol 3.9: what a supplement leaves out
+    is kept), which is right whenever the site has caught up with Discord.
+    """
+    stamps = [c.discord_ts or c.first_seen for c in chapters if c.source == SOURCE_DISCORD]
+    if not stamps:
+        return None
+    newest = datetime.fromtimestamp(max(stamps), tz=timezone.utc)
+
+    try:
+        known = datetime.fromisoformat(str(primary_updated).strip().replace("Z", "+00:00"))
+        if known.tzinfo is None:
+            known = known.replace(tzinfo=timezone.utc)
+        if known >= newest:
+            return None
+    except ValueError:
+        pass  # absent or unreadable: ours is the only date there is
+
+    return newest.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # A long forwarded batch is named in full in Hedgerow's UI; the log line stays readable.
