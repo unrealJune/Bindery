@@ -11,6 +11,10 @@ import BackgroundTasks
 final class AppModel {
     static let refreshTask = "com.unrealjune.bindery.refresh"
 
+    /// The one model. The system hands push tokens and pushes to an app delegate it makes
+    /// itself, which has no other way to find what the scenes are showing.
+    static let shared = AppModel()
+
     let shelf: Shelf
     let sync: SyncEngine
 
@@ -87,6 +91,7 @@ final class AppModel {
         switch phase {
         case .active:
             active = true
+            registerForPush()
             Task { await refresh() }
         case .background:
             active = false
@@ -118,6 +123,8 @@ final class AppModel {
 
     private func announce(_ outcome: SyncOutcome) async {
         guard shelf.syncSettings.notifyUpdates, !outcome.updated.isEmpty else { return }
+        // The server already said so, and sooner (CLIENT-API.md §3.7).
+        guard !serverPushes else { return }
         let center = UNUserNotificationCenter.current()
         guard await center.notificationSettings().authorizationStatus == .authorized else { return }
 
@@ -125,16 +132,62 @@ final class AppModel {
         content.title = outcome.updated.count == 1 ? "New chapters" : "New chapters in \(outcome.updated.count) books"
         content.body = outcome.updated.formatted(.list(type: .and))
         content.sound = nil
-        content.interruptionLevel = .passive
         try? await center.add(UNNotificationRequest(identifier: "new-chapters", content: content, trigger: nil))
     }
 
     func askToNotify() {
         Task {
             let center = UNUserNotificationCenter.current()
-            guard await center.notificationSettings().authorizationStatus == .notDetermined else { return }
-            _ = try? await center.requestAuthorization(options: [.alert, .badge])
+            if await center.notificationSettings().authorizationStatus == .notDetermined {
+                _ = try? await center.requestAuthorization(options: [.alert, .badge])
+            }
+            registerForPush()
         }
+    }
+
+    // ------------------------------------------------------------------ push
+
+    /// Whether the server has this device's push token, and so tells it about new chapters
+    /// itself. Kept across launches: a background sync needs to know without asking.
+    private(set) var serverPushes: Bool {
+        get { UserDefaults.standard.bool(forKey: "push.registered") }
+        set { UserDefaults.standard.set(newValue, forKey: "push.registered") }
+    }
+
+    /// Asks the system for a push token, when the person wants to hear about new chapters
+    /// and has let the app notify them. Every launch: tokens change, and servers forget.
+    func registerForPush() {
+        #if os(iOS)
+        guard shelf.pairing != nil, shelf.syncSettings.notifyUpdates else { return }
+        Task {
+            guard await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized else { return }
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+        #endif
+    }
+
+    func pushTokenArrived(_ token: Data) async {
+        guard shelf.syncSettings.notifyUpdates, let api = shelf.api() else { return }
+        let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision").flatMap { try? Data(contentsOf: $0) }
+        serverPushes = await Push.register(token, with: api, provisioningProfile: profile)
+    }
+
+    func pushUnavailable() {
+        serverPushes = false
+    }
+
+    /// The person switched new-chapter notifications off: the server is told to stop.
+    func stopPush() {
+        guard serverPushes, let api = shelf.api() else { return }
+        serverPushes = false
+        Task { try? await api.unregisterPush() }
+    }
+
+    /// The server said a book has new content. It has told the person; this fetches it.
+    func pushArrived() async {
+        guard shelf.pairing != nil else { return }
+        _ = await sync.sync()
+        shelf.flush()
     }
 
     // ------------------------------------------------------------------ reading
@@ -226,6 +279,8 @@ final class AppModel {
 
     func unpair() {
         reading = nil
+        // While there is still a token to say it with.
+        stopPush()
         shelf.unpair()
         sync.clearError()
         scheduleBackgroundRefresh()

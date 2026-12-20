@@ -60,6 +60,13 @@ spec:
                   name: {{ . }}
                   key: {{ $.Values.bindery.notifications.email.passwordSecret.key }}
             {{- end }}
+            {{- with .Values.bindery.push.apns.keySecret.existingSecret }}
+            - name: Bindery__Push__Apns__PrivateKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.bindery.push.apns.keySecret.key }}
+            {{- end }}
             {{- if .Values.bindery.keyProtection.existingSecret }}
             - name: Bindery__KeyProtection__CertificatePath
               value: /etc/bindery/key-protection/tls.crt

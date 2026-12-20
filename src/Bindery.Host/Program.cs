@@ -7,6 +7,7 @@ using Bindery.Host.Endpoints;
 using Bindery.Host.Highlights;
 using Bindery.Host.Library;
 using Bindery.Host.Notifications;
+using Bindery.Host.Push;
 using Bindery.Host.Opds;
 using Bindery.Host.Plugins;
 using Bindery.Host.Readwise;
@@ -17,6 +18,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -117,6 +119,20 @@ builder.Services.AddHttpClient(ReadwiseClient.ClientName, (services, http) =>
 builder.Services.AddSingleton<ReadwiseClient>();
 builder.Services.AddScoped<ReadwiseService>();
 builder.Services.AddHostedService<ReadwiseWorker>();
+
+// Apple's push service speaks HTTP/2 only, and one connection is meant to be kept open.
+builder.Services.AddHttpClient(ApnsClient.ClientName, http => http.Timeout = TimeSpan.FromSeconds(20))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(30)
+    })
+    // Its request lines end in a device token and carry the provider token. ApnsClient
+    // logs the outcome instead.
+    .RemoveAllLoggers();
+builder.Services.TryAddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<ApnsClient>();
+builder.Services.AddScoped<DevicePushService>();
 
 builder.Services.AddScoped<NotificationService>();
 builder.Services.AddSingleton<INotificationChannel, EmailChannel>();

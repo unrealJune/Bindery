@@ -6,7 +6,10 @@ import SwiftUI
 /// reader or a reader window, a settings sheet or a Settings window.
 @main
 struct BinderyApp: App {
-    @State private var model = AppModel()
+    @State private var model = AppModel.shared
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(PushDelegate.self) private var pushDelegate
+    #endif
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {

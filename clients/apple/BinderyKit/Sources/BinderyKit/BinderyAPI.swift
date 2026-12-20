@@ -119,6 +119,23 @@ public struct BinderyAPI: Sendable {
         return answer.results ?? []
     }
 
+    /// Where the server should push news of the shelf to this device (§3.7).
+    public func registerPush(token: String, environment: String) async throws {
+        var request = try request("/client/v1/device/push")
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(PushRegistrationDTO(provider: Push.provider, token: token, environment: environment))
+        let (_, response) = try await session.data(for: request)
+        try check(response)
+    }
+
+    public func unregisterPush() async throws {
+        var request = try request("/client/v1/device/push")
+        request.httpMethod = "DELETE"
+        let (_, response) = try await session.data(for: request)
+        try check(response)
+    }
+
     /// Streams `href` into `target`, returning the lowercase hex SHA-256 of what was written.
     /// The caller verifies it and moves the file into place; this never touches the real copy.
     public func download(_ href: String, to target: URL, onProgress: (@Sendable (Int64) -> Void)? = nil) async throws -> String {

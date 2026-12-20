@@ -423,6 +423,34 @@ public class FeedTokenEntity
 }
 
 /// <summary>
+/// Where to push news of the shelf to one paired device (docs/CLIENT-API.md §3.7). One row
+/// per feed token; the device writes it, and puts it back if it is ever lost.
+/// </summary>
+public class DevicePushEntity
+{
+    public int Id { get; set; }
+
+    /// <summary>The feed token that registered, as <c>ReadProgressService.TokenIdOf</c> gives it.</summary>
+    public Guid TokenId { get; set; }
+
+    /// <summary>OIDC subject of the person the device is paired as.</summary>
+    [MaxLength(200)]
+    public string Owner { get; set; } = string.Empty;
+
+    [MaxLength(16)]
+    public string Provider { get; set; } = string.Empty;
+
+    /// <summary>What the push service issued the app on that device. Never logged.</summary>
+    [MaxLength(200)]
+    public string Token { get; set; } = string.Empty;
+
+    [MaxLength(16)]
+    public string Environment { get; set; } = string.Empty;
+
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>
 /// A reader's position in one book, as last reported by one feed token. One row per
 /// (book, token); a new push overwrites the old position rather than growing history.
 /// </summary>

@@ -77,7 +77,7 @@ platform :ios do
   end
 
   desc "By hand only: create or refresh the ad hoc profiles in the signing repo"
-  lane :certs do
+  lane :certs do |options|
     require_env("APPLE_TEAM_ID", "MATCH_GIT_URL")
     match(
       type: "adhoc",
@@ -86,7 +86,10 @@ platform :ios do
       team_id: ENV["APPLE_TEAM_ID"],
       api_key_path: ENV["ASC_API_KEY_JSON"],
       # Every registered device goes into the ad hoc profile; regenerate after adding one.
-      force_for_new_devices: true
+      force_for_new_devices: true,
+      # `force:true` makes them again regardless: needed after the App ID gains a capability,
+      # which no device count gives away.
+      force: options[:force] == true
     )
   end
 end

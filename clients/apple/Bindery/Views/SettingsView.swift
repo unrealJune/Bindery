@@ -69,7 +69,7 @@ struct SettingsView: View {
             }
         }
         .onChange(of: shelf.syncSettings.notifyUpdates) { _, on in
-            if on { model.askToNotify() }
+            if on { model.askToNotify() } else { model.stopPush() }
         }
         .confirmationDialog("Unpair this device?", isPresented: $confirmingUnpair, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { model.unpair() }

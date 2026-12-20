@@ -71,6 +71,12 @@ cd clients
 APPLE_TEAM_ID=<team> MATCH_GIT_URL=https://github.com/<owner>/<signing-repo>.git bundle exec fastlane ios certs
 ```
 
+The app uses push notifications, so the `com.unrealjune.bindery` App ID needs the Push
+Notifications capability switched on (developer.apple.com → Identifiers) before the profiles
+are made; a profile made before that has to be made again — the same command with `force:true`
+on the end — or the build fails to sign with the `aps-environment` entitlement. The server's half — an APNs key — is `bindery.push.apns`
+in the Helm chart.
+
 Run it again after registering a new device. Then set `IOS_INTERNAL_BUILDS=true`.
 
 ## Build numbers

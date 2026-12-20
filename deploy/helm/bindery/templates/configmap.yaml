@@ -78,6 +78,17 @@ data:
   Bindery__Notifications__Email__LinkBaseUrl: {{ . | quote }}
   {{- end }}
   {{- end }}
+  {{- with .Values.bindery.push.apns }}
+  {{- with .keyId }}
+  Bindery__Push__Apns__KeyId: {{ . | quote }}
+  {{- end }}
+  {{- with .teamId }}
+  Bindery__Push__Apns__TeamId: {{ . | quote }}
+  {{- end }}
+  {{- with .topic }}
+  Bindery__Push__Apns__Topic: {{ . | quote }}
+  {{- end }}
+  {{- end }}
   {{- range $i, $plugin := .Values.plugins }}
   Bindery__Plugins__Registry__{{ $i }}__Name: {{ $plugin.name | quote }}
   Bindery__Plugins__Registry__{{ $i }}__Enabled: {{ $plugin.enabled | quote }}

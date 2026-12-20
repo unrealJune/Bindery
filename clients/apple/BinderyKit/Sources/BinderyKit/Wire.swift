@@ -7,12 +7,21 @@ public struct SessionDTO: Codable, Sendable {
     public struct API: Codable, Sendable { public var version: String }
     public struct Server: Codable, Sendable { public var name: String; public var version: String }
     public struct Account: Codable, Sendable { public var displayName: String? }
+    public struct Push: Codable, Sendable { public var providers: [String]? }
 
     public var api: API
     public var server: Server
     public var account: Account?
     public var device: DeviceDTO
     public var capabilities: [String]?
+    /// Present when the server can push news of the shelf (§3.7).
+    public var push: Push? = nil
+}
+
+struct PushRegistrationDTO: Codable, Sendable {
+    var provider: String
+    var token: String
+    var environment: String
 }
 
 public struct DeviceDTO: Codable, Sendable {

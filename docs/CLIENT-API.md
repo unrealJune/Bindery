@@ -1,6 +1,6 @@
 # Bindery Client API
 
-**Version 1.2 — normative.** Machine-readable form: [`client-api.openapi.yaml`](client-api.openapi.yaml).
+**Version 1.3 — normative.** Machine-readable form: [`client-api.openapi.yaml`](client-api.openapi.yaml).
 Change this document before changing code, the same as the plugin protocol.
 
 This is the contract between a Bindery server and a *native reading app*: something that
@@ -49,7 +49,8 @@ A revoked or unknown token gets `401`; a client should then stop syncing, keep w
 downloaded readable, and ask to be paired again.
 
 A device token can read the shelf, download its files, and read and write the person's
-reading positions and highlights. It cannot change the library, start downloads, or see settings. That boundary
+reading positions and highlights, and say where to push news of that shelf to the device
+itself (§3.7). It cannot change the library, start downloads, or see settings. That boundary
 is the same one OPDS has, on purpose: a credential a phone holds should cost one
 revocation to lose.
 
@@ -72,17 +73,22 @@ address and ask the person before trusting it. The first request after pairing i
 
 ```jsonc
 {
-  "api":     { "version": "1.2" },
+  "api":     { "version": "1.3" },
   "server":  { "name": "Bindery", "version": "0.9.0" },
   "account": { "displayName": "Sam" },          // null when the server has no name for them
   "device":  { "id": "6f1d…", "name": "Pixel" }, // the token making the request
-  "capabilities": ["progress", "highlights"],
+  "capabilities": ["progress", "highlights", "push"],
+  "push":    { "providers": ["apns"] },         // absent unless the server can send pushes
   "telemetry": { "otlp": "https://otlp.example.com" }  // absent unless the operator set one
 }
 ```
 
 `capabilities` names optional parts of this contract the server implements. A client must
 not call an optional endpoint whose capability is absent.
+
+`push.providers`, present with the `push` capability, names the push services this server
+can send through (§3.7). A client whose platform's service is not listed keeps finding new
+chapters by its own background sync, as before.
 
 `telemetry.otlp`, when present, is the base URL of an OpenTelemetry collector (OTLP over
 HTTP: `/v1/logs`, `/v1/metrics`, `/v1/traces`) that the server's operator invites clients
@@ -177,6 +183,41 @@ interrupted download can resume with `If-Range`. A client should verify a comple
 against `sha256` before replacing the copy it has.
 
 Covers are served as stored; there is no resizing. `404` when the book has none.
+
+### 3.7 `PUT /device/push` and `DELETE /device/push` (capability `push`)
+
+A background sync runs when the platform allows it, and on some platforms that is rarely.
+A server with the `push` capability tells a device when a book on its person's shelf gains
+content, so the device does not have to find out.
+
+```jsonc
+// PUT /device/push
+{ "provider": "apns",                 // one of session.push.providers
+  "token": "6f1d…",                   // what the platform's push service gave this app
+  "environment": "production" }       // or "development": which of the service's networks
+```
+
+`204`. `400 invalid_push` for a provider the server does not offer, an `environment` that
+is neither value, or a token that is not what the provider issues (APNs: 16–100 bytes, as
+hexadecimal).
+
+- **A registration belongs to the device token making the request**, one per token. `PUT`
+  replaces it; `DELETE` removes it and answers `204` whether or not there was one.
+  Revoking the token ends it.
+- **Register on every launch.** Push services reissue tokens, and a server may forget
+  registrations — they are not part of the library, and a rebuilt index starts without
+  them. A `PUT` that changes nothing is cheap.
+- **`DELETE` when the person switches these notifications off**, and before unpairing.
+- **What is pushed:** a notification the platform shows on its own, titled for a person and
+  naming the book, when a book on the shelf is filed again with different files. It carries
+  `"bindery": { "book": "<id>" }` beside the provider's own members, and asks the platform
+  to wake the app (APNs: `content-available`), which should then sync (§6). It carries no
+  file, no position, and nothing about anyone else.
+- **A push is a hint and a courtesy, never the record.** It can be late, shown twice, or
+  not arrive at all; `GET /library` is still how a client knows. A client that has
+  registered should not also announce the same new content itself.
+- **The title of a book passes through the push service.** A client must let its owner
+  decline, and must not register without the permission the platform asks for.
 
 ## 4. Reading positions (capability `progress`)
 
@@ -425,3 +466,4 @@ file it already has.
 - **1.0** — first version.
 - **1.1** — the position handoff link (§4.6), and `telemetry` on the session (§3.1).
 - **1.2** — highlights and notes (§5).
+- **1.3** — push registration (§3.7), and `push` on the session (§3.1).
