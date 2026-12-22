@@ -40,6 +40,9 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
     /// Photographs of this chapter's pages as they are laid out now, by page.
     private var photos: [Int: UIImage] = [:]
     private var photosOf = ""
+    /// Counts the times the photographs were thrown away. One begun before that is of a page
+    /// as it was: without the highlight just made, say.
+    private var edition = 0
     private var current: Sheet
     /// The sheets the curl holds, to give them their photograph when it arrives.
     private let sheets = NSHashTable<Sheet>.weakObjects()
@@ -113,6 +116,7 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         if key != photosOf {
             photos = [:]
             photosOf = key
+            edition += 1
         }
         if current.page != place.page || current.chapter != place.spineIndex {
             current.page = place.page
@@ -128,9 +132,12 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         prepare()
     }
 
-    /// The same pages, drawn differently: something was highlighted, or no longer is.
+    /// The pages are drawn differently: something was highlighted, or no longer is, or the
+    /// chapter was laid out again.
     func pagesChanged() {
         photosOf = ""
+        edition += 1
+        again = again || photographing // even while paper turns, when `placeChanged` waits
         placeChanged()
     }
 
@@ -138,6 +145,7 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
     /// runs at once would photograph each other's pages. A run is never cancelled halfway;
     /// asked again while one is going, it goes round once more when it ends.
     private func prepare() {
+        misses = 0
         if photographing {
             again = true
             return
@@ -156,6 +164,8 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
 
     private var photographing = false
     private var again = false
+    /// Neighbours in a row that could not be photographed, so as not to try for ever.
+    private var misses = 0
 
     /// Goes on while paper is turning, which hides the live page as well as a lid does: a
     /// page turned to before it was photographed is drawn onto the paper as it moves.
@@ -164,9 +174,12 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         // Nor under a moving scrubber: photographing covers the page it is there to show.
         guard enabled, let reader, reader.chapterShown, !reader.scrubbing, turning || !host.raised else { return }
         let place = reader.place
-        let key = photosOf
+        let edition = edition
         let landing = landings
-        func still() -> Bool { enabled && landing == landings && key == photosOf && reader.place == place && reader.chapterShown && !reader.scrubbing }
+        func still() -> Bool {
+            enabled && landing == landings && edition == self.edition && reader.place == place
+                && reader.chapterShown && !reader.scrubbing && !reader.unrolled
+        }
 
         if photos[place.page] == nil {
             await web.drawn() // with any highlight just sent to it
@@ -179,14 +192,25 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
             guard !again, still(), let own = photos[place.page] else { return }
             // The page itself, laid over the web view while it shows a neighbour.
             host.cover(own)
-            await web.peek(neighbour)
-            let image = still() ? await web.snapshot() : nil
-            // A turn that landed meanwhile has put the page where it belongs already.
-            guard landing == landings else { return }
-            await web.turnTo(reader.place.page)
-            guard landing == landings else { return }
+            let shown = await web.peek(neighbour, covered: turning)
+            let image = shown && still() ? await web.snapshot() : nil
+            // The lid stays until the page says it is back, however busy it is. This only
+            // ever shows the page the reader is on, so it is right after a landing too.
+            var lasted = await web.unpeek()
+            for _ in 0..<4 where lasted == nil && reader.chapterShown { lasted = await web.unpeek() }
             host.cover(nil)
-            if let image, still() { keep(image, neighbour) }
+            guard still() else { return }
+            if let image, lasted == true {
+                keep(image, neighbour)
+                misses = 0
+            } else {
+                // A finger took the page back. Try again when it has turned it, or gone.
+                misses += 1
+                guard misses < 20 else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+                again = true
+                return
+            }
         }
     }
 
@@ -327,26 +351,46 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         if moved, let crossing = sheet.crossing {
             // The paper stays over the page, showing the chapter's photograph, while the
             // chapter itself opens under it; `placeChanged` takes it away.
-            reader.paperShown = sheet.photo != nil
-            if sheet.photo == nil { host.raise(false) }
+            reader.paperShown = sheet.photo != nil && enabled
+            if !reader.paperShown { host.raise(false) }
             reader.chapter(crossing, landing: crossing < 0 ? 1 : 0)
             return
         }
         uncover()
     }
 
+    private var uncovering = false
+
     /// Puts the paper back under the live page, once that is drawn on the page the paper shows.
+    ///
+    /// One at a time. The page reports its move while this waits for it, and `placeChanged`
+    /// asks for this again; a second one, ending after the first had let photographing go
+    /// on, took the lid away from a page that was peeking, and the reader saw another page
+    /// flash by.
     private func uncover() {
-        let page = current.page
-        let landing = landings
+        guard !uncovering else { return } // it looks again at where things are before it ends
+        uncovering = true
         Task { [weak self] in
             guard let self else { return }
-            await web.turnTo(page)
-            guard !turning, landing == landings else { return }
-            host.cover(nil)
-            host.raise(false)
-            reader?.paperShown = false
-            current.photo = photos[current.page] ?? current.photo
+            var silences = 0
+            // A chapter still opening keeps its paper, and asks again when it is there.
+            while host.raised, !turning, !enabled || reader?.chapterShown == true {
+                let page = current.page
+                let landing = landings
+                let drawn = await web.turnTo(page)
+                guard !turning else { break } // its own landing uncovers
+                guard landing == landings, page == current.page else { continue }
+                if !drawn, silences < 4 {
+                    silences += 1
+                    continue
+                }
+                // Nothing peeks while paper lies still, so the lid is not in use.
+                host.cover(nil)
+                host.raise(false)
+                reader?.paperShown = false
+                current.photo = photos[current.page] ?? current.photo
+            }
+            uncovering = false
             placeChanged()
         }
     }

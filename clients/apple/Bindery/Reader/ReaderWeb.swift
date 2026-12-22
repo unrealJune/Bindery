@@ -58,7 +58,7 @@ final class ReaderWeb: NSObject {
     private var marks: [Int: String] = [:]
     private var loadedMarks = "[]"
     private let bridge = Bridge()
-    private var painting: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var painting: [Int: CheckedContinuation<Bool?, Never>] = [:]
     private var nextToken = 1
 
     private static let readerScript = resource("marks", "js") + "\n" + resource("reader", "js")
@@ -118,8 +118,7 @@ final class ReaderWeb: NSObject {
         webView.configuration.userContentController.removeAllScriptMessageHandlers()
         webView.configuration.userContentController.removeAllUserScripts()
         events = Events()
-        painting.values.forEach { $0.resume() }
-        painting = [:]
+        forgetPainting()
     }
 
     // ------------------------------------------------------------------ commands
@@ -151,7 +150,7 @@ final class ReaderWeb: NSObject {
             mark: function (i) { post({ t: 'mark', i: i }); },
             turn: function (d) { post({ t: 'turn', d: d }); },
             unrolled: function (on) { post({ t: 'unrolled', on: on }); },
-            painted: function (k) { post({ t: 'painted', k: k }); },
+            painted: function (k, ok) { post({ t: 'painted', k: k, ok: ok !== false }); },
             link: function (u) { post({ t: 'link', u: u }); },
             progress: function (p, page, pages, by) { post({ t: 'progress', p: p, page: page, pages: pages, by: by }); }
           };
@@ -199,14 +198,22 @@ final class ReaderWeb: NSObject {
     }
 
     /// Shows a page of this chapter without moving the reader to it, and returns once it is
-    /// drawn — for photographing it. `turnTo(place)` puts it back.
-    func peek(_ page: Int) async {
-        await painted { "Bindery.peek(\(page), \($0))" }
+    /// drawn, for photographing it: true if it is there. The page refuses while a finger is on
+    /// it, unless paper covers it. Whatever this returns, `unpeek` must follow.
+    func peek(_ page: Int, covered: Bool) async -> Bool {
+        await painted { "Bindery.peek(\(page), \(covered), \($0))" } ?? false
     }
 
-    /// The reader is on this page now; returns once it is drawn.
-    func turnTo(_ page: Int) async {
-        await painted { "Bindery.turnTo(\(page), \($0))" }
+    /// Puts the reader's own page back, and returns once it is drawn: true if the page
+    /// peeked at was on show all along, false if it was not, nil if the page never answered.
+    func unpeek() async -> Bool? {
+        await painted { "Bindery.unpeek(\($0))" }
+    }
+
+    /// The reader is on this page now; returns once it is drawn: false if it never said so.
+    @discardableResult
+    func turnTo(_ page: Int) async -> Bool {
+        await painted { "Bindery.turnTo(\(page), \($0))" } != nil
     }
 
     func find(_ query: String, occurrence: Int, fallback: Double) {
@@ -252,16 +259,17 @@ final class ReaderWeb: NSObject {
     }
 
     /// Runs a command that answers with `painted(token)`, and waits for that — or for a
-    /// moment, if the page never answers (it is between chapters, say).
-    private func painted(_ command: (Int) -> String) async {
+    /// moment, if the page never answers (it is between chapters, say): nil then.
+    @discardableResult
+    private func painted(_ command: (Int) -> String) async -> Bool? {
         let token = nextToken
         nextToken += 1
-        await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { continuation in
             painting[token] = continuation
-            run("window.Bindery ? \(command(token)) : window.webkit.messageHandlers.bindery.postMessage({ t: 'painted', k: \(token) })")
+            run("window.Bindery ? \(command(token)) : window.webkit.messageHandlers.bindery.postMessage({ t: 'painted', k: \(token), ok: false })")
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(400))
-                self?.painting.removeValue(forKey: token)?.resume()
+                self?.painting.removeValue(forKey: token)?.resume(returning: nil)
             }
         }
     }
@@ -372,7 +380,7 @@ final class ReaderWeb: NSObject {
         case "error": Logger(subsystem: "com.unrealjune.bindery", category: "reader").error("reader.js: \((body["m"] as? String) ?? "", privacy: .public)")
         case "tap": events.tap()
         case "turn": events.turn((body["d"] as? Int) ?? 0)
-        case "painted": (body["k"] as? Int).flatMap { painting.removeValue(forKey: $0) }?.resume()
+        case "painted": (body["k"] as? Int).flatMap { painting.removeValue(forKey: $0) }?.resume(returning: (body["ok"] as? Bool) ?? true)
         case "unrolled": unrolled = (body["on"] as? Bool) ?? false
         case "edge": events.edge((body["d"] as? Int) ?? 0)
         case "link": (body["u"] as? String).flatMap(URL.init(string:)).map(link)
@@ -382,9 +390,14 @@ final class ReaderWeb: NSObject {
         }
     }
 
-    fileprivate func terminated() {
-        painting.values.forEach { $0.resume() }
+    /// Nobody will answer these now.
+    private func forgetPainting() {
+        painting.values.forEach { $0.resume(returning: nil) }
         painting = [:]
+    }
+
+    fileprivate func terminated() {
+        forgetPainting()
         unrolled = false
         events.lost()
     }
