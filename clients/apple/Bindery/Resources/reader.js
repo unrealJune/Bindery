@@ -39,6 +39,8 @@
 
   // While text is selected, a paged chapter is laid out as a scroll (see `unroll`).
   var unrolled = false;
+  // The page on show is a neighbour, there to be photographed (see `peek`), not `page`.
+  var peeked = false;
 
   function paged() { return !!settings.paged && !unrolled; }
 
@@ -171,6 +173,7 @@
 
   // At rest: this page on top, the next one waiting under it.
   function settle() {
+    peeked = false;
     var over = sheets[top];
     var under = sheets[1 - top];
     slide(over, 0);
@@ -258,6 +261,7 @@
   function layout() {
     if (!sheets.length) return;
     finishNow();
+    peeked = false;
 
     if (!paged()) {
       var shown = sheets[top];
@@ -400,6 +404,9 @@
   var touch = null;
 
   document.addEventListener('touchstart', function (event) {
+    // The finger is on the page the reader sees, so that is the page it must find here:
+    // words selected on a neighbour would be highlighted there.
+    if (peeked) settle();
     if (event.touches.length !== 1) { touch = null; return; }
     touch = { x: event.touches[0].clientX, y: event.touches[0].clientY, at: Date.now(), dragging: false };
   }, { passive: true });
@@ -683,6 +690,11 @@
     report(true);
   }
 
+  // Answers a command of the app's once what it changed has been drawn.
+  function painted(token, ok) {
+    requestAnimationFrame(function () { requestAnimationFrame(function () { host.painted(token, ok); }); });
+  }
+
   window.Bindery = {
     apply: function (next) {
       var same = sameLayout(settings, next);
@@ -694,25 +706,37 @@
     drag: function (dx) { if (ready && paged()) dragTo(dx); },
     release: function (dx, fast) { if (ready && paged()) dragEnd(dx, fast); },
     // Shows a page without moving the reader there, for the app to photograph, and says
-    // when it has been drawn. `turnTo` with the reader's own page puts things back.
-    peek: function (index, token) {
+    // when it has been drawn. Refused while the page itself is wanted: a finger that has
+    // just gone down may be about to select, unless it is turning paper that lies over this
+    // (`covered`). `unpeek` puts things back.
+    peek: function (index, covered, token) {
       if (!ready) return;
-      if (!paged()) { host.painted(token); return; }
+      var touched = touch && Date.now() - touch.at < 1200; // the end of a touch can go unsaid
+      if (!paged() || index < 0 || index >= pages || (touched && !covered)) { host.painted(token, false); return; }
       finishNow();
-      show(sheets[top], Math.max(0, Math.min(pages - 1, index)));
-      requestAnimationFrame(function () { requestAnimationFrame(function () { host.painted(token); }); });
+      show(sheets[top], index);
+      peeked = true;
+      painted(token, true);
+    },
+    // Back to the reader's own page, wherever that is by now. Answers whether the peek had
+    // lasted until here; if not, what was photographed may be some other page.
+    unpeek: function (token) {
+      if (!ready) return;
+      var lasted = peeked;
+      if (peeked) settle();
+      painted(token, lasted);
     },
     // The curl has landed on a page: be there, and say so once it is drawn.
     turnTo: function (index, token) {
       if (!ready) return;
-      if (unrolled) { if (token) host.painted(token); return; }
+      if (unrolled) { host.painted(token, true); return; }
       finishNow();
-      if (index < 0 || index >= pages) { host.edge(index < 0 ? -1 : 1); return; }
+      index = Math.max(0, Math.min(pages - 1, index)); // laid out again since, in fewer pages
       var moved = index !== page;
       page = index;
       settle();
       if (moved) report(true);
-      if (token) requestAnimationFrame(function () { requestAnimationFrame(function () { host.painted(token); }); });
+      painted(token, true);
     },
     find: function (query, occurrence, fallback) { find(query, occurrence, fallback); },
     next: function () { go(page + 1, true); },

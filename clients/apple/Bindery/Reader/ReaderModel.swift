@@ -192,7 +192,9 @@ final class ReaderModel {
         let turned = byReader && !moved && page != place.page
         place = Place(spineIndex: spineIndex, progression: progression, page: page, pages: pages)
         #if os(iOS)
-        curlView?.placeChanged()
+        // A report nobody's reading caused is the chapter laid out again (an image arrived,
+        // say), perhaps in as many pages as before but not the same ones.
+        if byReader { curlView?.placeChanged() } else { curlView?.pagesChanged() }
         #endif
         if turned, returnPoint != nil {
             turnsSinceJump += 1
