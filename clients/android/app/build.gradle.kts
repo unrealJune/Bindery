@@ -42,7 +42,11 @@ android {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
         // ScreensTest draws every screen into build/screens; this is what makes it write them.
-        unitTests.all { it.systemProperty("roborazzi.test.record", "true") }
+        // They are an output of the tests, so results taken from the build cache bring them along.
+        unitTests.all {
+            it.systemProperty("roborazzi.test.record", "true")
+            it.outputs.dir(layout.buildDirectory.dir("screens"))
+        }
     }
 }
 
