@@ -15,14 +15,16 @@ account id (``_account_id``: it is *not* the user id, and is picked by the card'
 ``session_id`` cookies accepted as ``X-Access-Token`` / ``X-Session-Id``, and the holds and
 checkouts listings. The place-hold request matches the public BiblioCommons web client's
 ``materialParams`` body (including ``branchId``); it has not yet been exercised live.
-Not yet exercised live: loans (the test account had none) and cancel / suspend writes.
+The cancel request likewise matches the web client's body (``accountId``, ``holdIds``,
+``metadataIds``) and its reading of ``failures`` in the reply; not yet exercised live.
+Not yet exercised live: loans (the test account had none) and suspend writes.
 
 What is still *reconstructed* from how the BiblioCommons web app behaves, and isolated here so it
 can be corrected in one place against a real account:
 
 - the session is carried by the ``bc_access_token`` and ``session_id`` cookies, which the
   gateway also accepts as ``X-Access-Token`` / ``X-Session-Id`` headers;
-- the shapes of the holds and checkouts entities, and of the place/cancel bodies.
+- the shapes of the holds and checkouts entities.
 
 Every read below therefore tries several plausible keys and falls back conservatively, and
 anything it cannot make sense of becomes a protocol error rather than a guess: a snapshot is
@@ -463,7 +465,7 @@ def _hold(library: Library, entry: dict, bibs: Dict[str, dict]) -> dict:
     elif isinstance(location, str):
         location = {"id": location, "name": location}
     return {
-        "id": str(_first(entry, "holdsId", "holdId", "id") or entry["_id"]),
+        "id": _hold_id(entry),
         **_common(library, entry, bibs),
         "state": state,
         "libraryStatus": raw or None,
@@ -508,12 +510,16 @@ def _default_pickup_location(session: Session) -> str:
     return branch
 
 
+def _account_number(session: Session) -> Any:
+    return int(session.account_id) if session.account_id.isdigit() else session.account_id
+
+
 def place_hold(session: Session, item_id: str, pickup_location_id: Optional[str]) -> None:
     branch = pickup_location_id or _default_pickup_location(session)
     body: dict = {
         "metadataId": item_id,
         "materialType": "PHYSICAL",
-        "accountId": int(session.account_id) if session.account_id.isdigit() else session.account_id,
+        "accountId": _account_number(session),
         "enableSingleClickHolds": False,
         "materialParams": {"branchId": branch, "expiryDate": None, "errorMessageLocale": "en-US"},
     }
@@ -524,11 +530,48 @@ def place_hold(session: Session, item_id: str, pickup_location_id: Optional[str]
         raise _hold_refusal(reply)
 
 
+def _hold_id(entry: dict) -> str:
+    """The id a hold is reported under, and so the one the host hands back to act on it."""
+    return str(_first(entry, "holdsId", "holdId", "id") or entry["_id"])
+
+
 def cancel_hold(session: Session, hold_id: str) -> None:
-    session.browser.request(
+    """Cancels one hold with the body the web client sends: account, hold ids and bib ids.
+
+    The protocol hands over only the hold's id, so its bib comes from the live listing.
+    """
+    holds, _ = _collect(session, "holds")
+    entry = next((hold for hold in holds if _hold_id(hold) == hold_id), None)
+    if entry is None:
+        raise SiteError("not_found", "the library no longer lists this hold", retryable=False)
+    metadata_id = _first(entry, "metadataId", "bibId", "itemId")
+    if not metadata_id:
+        raise SiteError("parse", "the library did not say which title this hold is for")
+
+    reply = session.browser.request(
         "DELETE", f"{session.library.gateway}/holds?locale=en-US",
-        json_body={"holdIds": [hold_id], "accountId": session.account_id},
+        json_body={
+            "accountId": _account_number(session),
+            "holdIds": [hold_id],
+            "metadataIds": [str(metadata_id)],
+        },
         headers=session.headers(), ok=(200, 202, 204))
+    if not reply.body.strip():
+        return
+    # A refused cancel can arrive as a 200 that lists the hold under ``failures``. Reading only
+    # the status would tell the person a hold is gone while the library still has it.
+    body = reply.json()
+    failures = body.get("failures") if isinstance(body, dict) else None
+    if failures:
+        raise _cancel_refusal(failures)
+
+
+def _cancel_refusal(failures: Any) -> SiteError:
+    first = failures[0] if isinstance(failures, list) else failures
+    detail = first.get("errorResponseDTO") if isinstance(first, dict) else None
+    message = str(detail.get("message") or "")[:200] if isinstance(detail, dict) else ""
+    return SiteError("internal", f"the library refused to cancel the hold{': ' + message if message else ''}",
+                     retryable=False)
 
 
 # Each operation the manifest may list, and what carries it out. Dispatching on this table,

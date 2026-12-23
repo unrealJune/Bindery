@@ -392,5 +392,41 @@ class Holds(unittest.TestCase):
         self.assertEqual("3", body["materialParams"]["branchId"])
 
 
+class CancelHold(unittest.TestCase):
+    LISTED = {"7": {"holdsId": "h7", "metadataId": "S246C2"}, "8": {"holdsId": "h8", "metadataId": "S246C1"}}
+
+    def cancel(self, reply, hold_id="h8"):
+        self.session = session_with([
+            ("/holds", ("GET", gateway(holds_payload(self.LISTED)))),
+            ("/holds", ("DELETE", reply)),
+        ])
+        account.cancel_hold(self.session, hold_id)
+
+    def test_the_body_is_the_web_clients_and_names_the_holds_own_bib(self):
+        self.cancel(gateway({"failures": []}))
+
+        method, url, kwargs = self.session.browser.calls[-1]
+        self.assertEqual(("DELETE", f"{SPL.gateway}/holds?locale=en-US"), (method, url))
+        self.assertEqual({"accountId": 42, "holdIds": ["h8"], "metadataIds": ["S246C1"]}, kwargs["json_body"])
+
+    def test_an_empty_reply_is_a_success(self):
+        self.cancel(Response(204, "https://gateway", b""))
+
+    def test_a_200_that_lists_a_failure_is_a_refusal(self):
+        for failure, expected in (
+                ({"id": "h8", "errorResponseDTO": {"message": "Hold is in transit"}}, "Hold is in transit"),
+                ({"id": "h8"}, "refused to cancel")):
+            with self.subTest(failure=failure), self.assertRaises(SiteError) as caught:
+                self.cancel(gateway({"failures": [failure]}))
+            self.assertFalse(caught.exception.retryable)
+            self.assertIn(expected, caught.exception.message)
+
+    def test_a_hold_the_library_no_longer_lists_is_never_sent(self):
+        with self.assertRaises(SiteError) as caught:
+            self.cancel(gateway({}), hold_id="gone")
+        self.assertEqual("not_found", caught.exception.code)
+        self.assertEqual(["GET"], [method for method, _, _ in self.session.browser.calls])
+
+
 if __name__ == "__main__":
     unittest.main()
