@@ -28,7 +28,13 @@ public sealed class SigninModel(IOptions<BinderyOptions> options) : PageModel
 
     public IActionResult OnPost(string? returnUrl) =>
         Challenge(
-            new AuthenticationProperties { RedirectUri = SafeReturn(returnUrl) },
+            new AuthenticationProperties
+            {
+                RedirectUri = SafeReturn(returnUrl),
+                // Without this the session cookie carries no expiry date whatever
+                // SessionLifetime says, and iOS drops it when it closes the installed app.
+                IsPersistent = true
+            },
             OpenIdConnectDefaults.AuthenticationScheme);
 
     public async Task<IActionResult> OnPostSignOutAsync()

@@ -407,6 +407,29 @@ time, data, .folio, .tally, .digest, .pager-position { font-variant-numeric: tab
 
 .masthead-status form { display: flex; }
 
+.masthead-refresh {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-pill);
+    background: transparent;
+    color: var(--ink-muted);
+    cursor: pointer;
+    transition: color var(--dur-hover) var(--ease);
+}
+.masthead-refresh[hidden] { display: none; }
+.masthead-refresh:hover { color: var(--ink); }
+.masthead-refresh svg { width: 18px; height: 18px; }
+.masthead-refresh[aria-busy="true"] svg { animation: refresh-turn 0.9s linear infinite; }
+
+@keyframes refresh-turn {
+    to { transform: rotate(360deg); }
+}
+
 @keyframes pip {
     0%, 100% { opacity: 0.45; }
     50% { opacity: 1; }
@@ -2653,6 +2676,8 @@ form > label {
 @media (max-width: 30rem) {
     .work-surface { padding-left: var(--s5); padding-right: var(--s5); }
     .masthead { padding: 0 var(--s5); }
+    /* The refresh button takes the name's room; the mark beside it still says Bindery. */
+    .masthead:has(.masthead-refresh:not([hidden])) .wordmark strong { display: none; }
     .wordmark small { display: none; }
     .intake-docket,
     .queue-docket,
