@@ -26,7 +26,13 @@
     <link rel="icon" href="~/favicon.ico" sizes="32x32" asp-append-version="true" />
     <link rel="icon" href="~/favicon.svg" type="image/svg+xml" asp-append-version="true" />
     <link rel="apple-touch-icon" href="~/apple-touch-icon.png" asp-append-version="true" />
-    <link rel="manifest" href="~/manifest.webmanifest" />
+    @*
+        Browsers fetch the manifest without cookies unless told otherwise, and a sign-in proxy
+        in front of Bindery answers that with a redirect. The capable tag keeps the installed
+        app standalone on iOS even when the manifest did not load.
+    *@
+    <link rel="manifest" href="~/manifest.webmanifest" crossorigin="use-credentials" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Bindery" />
     @*
         htmx injects a <style> element for its indicator classes unless told not to, and the
@@ -66,6 +72,13 @@
         </a>
 
         <div class="masthead-status">
+            @* Shown by bindery.js in the installed app only: iOS gives it no reload control. *@
+            <button type="button" class="masthead-refresh" data-refresh title="Refresh page" hidden>
+                <span class="visually-hidden">Refresh page</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M20 12a8 8 0 1 1-2.5-5.8" /><path d="M20 3.5v4.5h-4.5" />
+                </svg>
+            </button>
             <div class="theme-seg" data-theme-seg role="radiogroup" aria-label="Colour theme">
                 <button type="button" data-theme-set="auto" role="radio" aria-checked="true" title="Follow system theme">
                     <span class="visually-hidden">Follow system theme</span>

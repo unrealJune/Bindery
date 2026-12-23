@@ -108,3 +108,29 @@ document.addEventListener("htmx:afterSwap", (event) => {
 
     announce();
 })();
+
+/*
+    Refresh, for the installed app. A home-screen app on iOS has neither a reload button nor
+    pull-to-refresh, so without this a stale page can only be fixed by relaunching. A browser
+    tab has its own control and never sees this one.
+
+    It asks for the address again rather than calling reload(), which would offer to resubmit
+    the form on a page that was the answer to a POST.
+*/
+(() => {
+    const button = document.querySelector("[data-refresh]");
+    const installed = navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+
+    if (!button || !installed) {
+        return;
+    }
+
+    button.hidden = false;
+    button.addEventListener("click", () => {
+        button.setAttribute("aria-busy", "true");
+        window.location.replace(window.location.pathname + window.location.search);
+    });
+
+    /* A page restored from the back-forward cache comes back as it was left, mid-spin. */
+    window.addEventListener("pageshow", () => button.removeAttribute("aria-busy"));
+})();

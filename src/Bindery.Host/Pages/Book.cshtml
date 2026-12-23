@@ -78,7 +78,7 @@
         @if (book.SourceUrl.HasValue())
         {
             <p class="book-source">
-                Source: <a href="@book.SourceUrl.Value" rel="noreferrer noopener nofollow">@book.SourceUrl.Value</a>
+                Source: <a href="@book.SourceUrl.Value" target="_blank" rel="noreferrer noopener nofollow">@book.SourceUrl.Value</a>
             </p>
         }
 
@@ -191,7 +191,7 @@
             <div class="built-row">
                 <div><span class="role">Base</span><span class="source-badge @(followed.PluginUsable ? null : "source-badge-manual")" title="@(followed.PluginUsable ? followed.Plugin : "plugin not installed")">@followed.PluginLabel</span></div>
                 <div class="built-what">
-                    <a href="@followed.Url" rel="noreferrer noopener nofollow">@followed.Url</a>
+                    <a href="@followed.Url" target="_blank" rel="noreferrer noopener nofollow">@followed.Url</a>
                     <span class="state @(followed.CurrentFiles ? "state-ok" : "state-warn")"><span>Followed@(followed.CurrentFiles ? " · current files" : "")</span></span>
                     @if (followed.LastFetchedAt is { } fetched)
                     {
@@ -395,7 +395,7 @@
                     <div class="built-row">
                         <div><span class="role">Also from</span><span class="source-badge @(source.PluginUsable ? null : "source-badge-manual")" title="@(source.PluginUsable ? source.Plugin : "plugin not installed")">@source.PluginLabel</span></div>
                         <div class="built-what">
-                            <a href="@source.Url" rel="noreferrer noopener nofollow">@source.Url</a>
+                            <a href="@source.Url" target="_blank" rel="noreferrer noopener nofollow">@source.Url</a>
                             <span class="state @(source.CurrentFiles ? "state-ok" : "state-off")"><span>Not followed@(source.CurrentFiles ? " · current files" : "")</span></span>
                             @if (source.LastFetchedAt is { } fetched)
                             {

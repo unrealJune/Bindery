@@ -128,6 +128,16 @@ public static class AuthSetup
                         return Task.CompletedTask;
                     }
 
+                    // htmx follows a 302 itself and swaps the sign-in page into whatever
+                    // fragment was refreshing. HX-Redirect moves the whole page instead.
+                    if (context.Request.Headers.ContainsKey("HX-Request"))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        context.Response.Headers["HX-Redirect"] =
+                            cookie.LoginPath + QueryString.Create(cookie.ReturnUrlParameter, CurrentPage(context.Request));
+                        return Task.CompletedTask;
+                    }
+
                     context.Response.Redirect(context.RedirectUri);
                     return Task.CompletedTask;
                 };
@@ -272,6 +282,15 @@ public static class AuthSetup
         // The client API is a device's interface as much as OPDS is: an app with a revoked
         // token needs a 401 it can act on, not a sign-in page it will fail to parse.
         || request.Path.StartsWithSegments(Endpoints.ClientApiEndpoints.Prefix);
+
+    /// <summary>
+    /// The page an htmx request was made from, so sign-in returns there and not to the
+    /// fragment. Only the path is kept; the sign-in page checks that it is local.
+    /// </summary>
+    private static string CurrentPage(HttpRequest request) =>
+        Uri.TryCreate(request.Headers["HX-Current-URL"].ToString(), UriKind.Absolute, out var page)
+            ? page.PathAndQuery
+            : "/";
 
     private static bool IsAllowed(ClaimsPrincipal principal, AuthOptions auth)
     {
