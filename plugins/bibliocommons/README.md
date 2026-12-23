@@ -78,12 +78,15 @@ This matters, so it is stated plainly.
   plugin reads this account's saved hold branch or first preferred location, using the
   web client's empty branch code when neither is set.
   This request shape is regression tested, but placing a real hold remains unverified.
+- Cancel-hold bodies carry `accountId`, `holdIds` and `metadataIds`, as the web client sends
+  them; the plugin used to omit `metadataIds`. A reply can be a 200 that lists the hold under
+  `failures`, which is a refusal. Regression tested; cancelling a real hold remains unverified.
 
 **Not verified — no library card was used while building this:**
 
 - That a successful sign-in yields the `bc_access_token` / `session_id` cookies and an
   the patron's account id in the `/v2/` page state (chosen by matching the card's barcode).
-- The exact shapes of the holds and checkouts responses, and of the place/cancel requests.
+- The exact shapes of the holds and checkouts responses.
 
 All of that lives in [`app/account.py`](app/account.py), reads several plausible keys,
 and fails *closed*: anything it cannot make sense of becomes an error, never a partial
