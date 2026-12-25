@@ -48,6 +48,9 @@ public class BinderyFixture : IAsyncLifetime
 
     public IServiceProvider Services => _factory!.Services;
 
+    /// <summary>Stands where Apple's push service would, and keeps what it was sent.</summary>
+    public FakeApple Apple { get; } = new();
+
     public async Task InitializeAsync()
     {
         Plugin = await StubPlugin.StartAsync();
@@ -86,7 +89,12 @@ public class BinderyFixture : IAsyncLifetime
             ["Bindery:Circulation:SyncEnabled"] = "false",
             ["Bindery:Readwise:SyncEnabled"] = "false",
             ["Bindery:Readwise:BaseUrl"] = "http://readwise.invalid/",
-            ["Bindery:Notifications:PollInterval"] = "01:00:00"
+            ["Bindery:Notifications:PollInterval"] = "01:00:00",
+            // A real key, made for this run, signing pushes that go to FakeApple.
+            ["Bindery:Push:Apns:KeyId"] = FakeApple.KeyId,
+            ["Bindery:Push:Apns:TeamId"] = FakeApple.TeamId,
+            ["Bindery:Push:Apns:Topic"] = FakeApple.Topic,
+            ["Bindery:Push:Apns:PrivateKey"] = Apple.PrivateKeyPem
         };
 
         var index = 1;
@@ -109,8 +117,11 @@ public class BinderyFixture : IAsyncLifetime
             }
 
             host.ConfigureTestServices(services =>
+            {
                 services.PostConfigure<AuthenticationOptions>(auth =>
-                    auth.SchemeMap[AuthSetup.DevSchemeName].HandlerType = typeof(TestUserHandler)));
+                    auth.SchemeMap[AuthSetup.DevSchemeName].HandlerType = typeof(TestUserHandler));
+                services.AddHttpClient(Push.ApnsClient.ClientName).ConfigurePrimaryHttpMessageHandler(() => Apple);
+            });
         });
 
         Client = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });

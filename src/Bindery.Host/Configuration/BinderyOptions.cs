@@ -53,6 +53,8 @@ public sealed class BinderyOptions
 
     public NotificationOptions Notifications { get; set; } = new();
 
+    public PushOptions Push { get; set; } = new();
+
     public KeyProtectionOptions KeyProtection { get; set; } = new();
 }
 
@@ -169,6 +171,41 @@ public sealed class NotificationOptions
 
     /// <summary>Delivered and abandoned messages kept, oldest pruned first.</summary>
     public int HistoryLimit { get; set; } = 1000;
+}
+
+/// <summary>Telling paired devices that a book has new content — docs/CLIENT-API.md §3.7.</summary>
+public sealed class PushOptions
+{
+    public ApnsOptions Apns { get; set; } = new();
+}
+
+/// <summary>
+/// Apple's push service, for the iPhone and iPad app. Unset by default: without a key the
+/// server offers no <c>push</c> capability and the apps keep to their own background sync.
+/// </summary>
+public sealed class ApnsOptions
+{
+    /// <summary>The ten-character id of the APNs key (the <c>XXXXXXXXXX</c> in <c>AuthKey_XXXXXXXXXX.p8</c>).</summary>
+    public string? KeyId { get; set; }
+
+    /// <summary>The Apple Developer team the key and the app belong to.</summary>
+    public string? TeamId { get; set; }
+
+    /// <summary>The app's bundle id.</summary>
+    public string? Topic { get; set; }
+
+    /// <summary>The .p8 file's contents. From a Kubernetes Secret, never values.yaml. Never logged.</summary>
+    public string? PrivateKey { get; set; }
+
+    /// <summary>Or where the .p8 file is mounted.</summary>
+    public string? PrivateKeyPath { get; set; }
+
+    public bool IsConfigured =>
+        !string.IsNullOrWhiteSpace(KeyId) && !string.IsNullOrWhiteSpace(TeamId) && !string.IsNullOrWhiteSpace(Topic)
+        && (!string.IsNullOrWhiteSpace(PrivateKey) || !string.IsNullOrWhiteSpace(PrivateKeyPath));
+
+    public string ReadPrivateKey() =>
+        !string.IsNullOrWhiteSpace(PrivateKey) ? PrivateKey : File.ReadAllText(PrivateKeyPath!);
 }
 
 public sealed class EmailOptions

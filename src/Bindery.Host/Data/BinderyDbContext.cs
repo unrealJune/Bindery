@@ -35,6 +35,8 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
     public DbSet<FeedTokenEntity> FeedTokens => Set<FeedTokenEntity>();
     public DbSet<ReadProgressEntity> ReadProgress => Set<ReadProgressEntity>();
 
+    public DbSet<DevicePushEntity> DevicePushes => Set<DevicePushEntity>();
+
     public DbSet<HighlightEntity> Highlights => Set<HighlightEntity>();
 
     public DbSet<ReadwiseAccountEntity> ReadwiseAccounts => Set<ReadwiseAccountEntity>();
@@ -208,6 +210,12 @@ public class BinderyDbContext(DbContextOptions<BinderyDbContext> options) : DbCo
         {
             token.HasIndex(t => t.TokenHash).IsUnique();
             token.Ignore(t => t.IsActive);
+        });
+
+        model.Entity<DevicePushEntity>(push =>
+        {
+            push.HasIndex(p => p.TokenId).IsUnique();
+            push.HasIndex(p => p.Owner);
         });
 
         model.Entity<ReadProgressEntity>(progress =>

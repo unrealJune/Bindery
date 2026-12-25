@@ -367,10 +367,13 @@ async def run_supplement(body: SupplementRequest, job, base: str, request: Reque
         # for the next one to say.
         store.mark_ingests_reported([ingest.id for ingest in result.ingests])
         yield _event({"event": "progress", "percent": 100, "message": "done"})
+        metadata = {"title": result.work.title or body.metadata.get("title") or "Untitled",
+                    "chapters": result.total_chapters}
+        if result.updated:
+            metadata["updated"] = result.updated
         yield _event({"event": "result", "status": "ok",
                       "artifacts": [artifact.describe()],
-                      "metadata": {"title": result.work.title or body.metadata.get("title") or "Untitled",
-                                   "chapters": result.total_chapters}})
+                      "metadata": metadata})
     except asyncio.CancelledError:
         log.info("job %s: cancelled by disconnect", job.id)
         await jobs.discard(job.id)

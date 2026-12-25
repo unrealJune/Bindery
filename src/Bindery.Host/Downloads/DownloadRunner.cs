@@ -4,6 +4,7 @@ using Bindery.Host.Data;
 using Bindery.Host.Highlights;
 using Bindery.Host.Library;
 using Bindery.Host.Notifications;
+using Bindery.Host.Push;
 using Bindery.Host.Plugins;
 using Bindery.Host.Security;
 using Microsoft.EntityFrameworkCore;
@@ -31,6 +32,7 @@ public sealed class DownloadRunner(
     BookSources sources,
     HighlightService highlights,
     NotificationService notifications,
+    DevicePushService push,
     IOptions<BinderyOptions> options,
     ILogger<DownloadRunner> logger)
 {
@@ -286,6 +288,7 @@ public sealed class DownloadRunner(
 
             IndexedBook indexed;
             Placement placement;
+            var changedFiles = false;
 
             // Under the shelf gate: the owner list is read from the index and written into a
             // fresh sidecar, and a shelf change in between would be lost with the old one.
@@ -326,7 +329,16 @@ public sealed class DownloadRunner(
                     Owners = owners,
                     Supplements = SupplementsAfter(existing, supplemented.Ran)
                 };
+                // What the files were, to know afterwards whether this run changed them.
+                var before = existing is null
+                    ? null
+                    : await db.BookFiles.AsNoTracking()
+                        .Where(file => file.BookId == existing.Id)
+                        .Select(file => file.Sha256)
+                        .ToListAsync(cancellationToken);
+
                 placement = await library.PlaceAsync(sidecar, staged, existing?.DirectoryPath, cancellationToken);
+                changedFiles = before is not null && !before.Order().SequenceEqual(placement.Files.Select(file => file.Sha256).Order());
 
                 var placed = sidecar with { Files = placement.Files, CoverPath = placement.CoverPath };
                 indexed = await indexer.IndexAsync(placed, placement.DirectoryPath, existing, cancellationToken);
@@ -358,6 +370,13 @@ public sealed class DownloadRunner(
             }
 
             await db.SaveChangesAsync(cancellationToken);
+
+            // A book people already hold has new content: their devices are told, whoever or
+            // whatever started the update. A new book is news to nobody but its requester.
+            if (changedFiles)
+            {
+                await push.BookUpdatedAsync(indexed.Book.Id, indexed.Book.Title, CancellationToken.None);
+            }
 
             if (!job.IsUpdate)
             {

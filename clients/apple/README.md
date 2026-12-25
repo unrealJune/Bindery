@@ -21,7 +21,9 @@ the [Android reader](../android/README.md) does.
   the app walks the shelf, downloads files whose hash differs, verifies them, and swaps
   them in atomically. Books that left the shelf leave the device.
 - **Keeps up on its own.** A background app refresh on iOS, plus whenever the app opens,
-  you pull down, or press ⌘R. New chapters raise a notification and a badge on the book.
+  you pull down, or press ⌘R. New chapters raise a notification and a badge on the book. On iPhone and
+  iPad a server with an APNs key says so itself, by push (`docs/CLIENT-API.md` §3.7), instead
+  of waiting for iOS to let the app look.
 - **Reads offline.** Opening a book touches only the file on the device.
 - **Remembers where you were, everywhere.** Positions are pushed when you pause and pulled
   when you sync; opening a book another device has read further offers to jump there.

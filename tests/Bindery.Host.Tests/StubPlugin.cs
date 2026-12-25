@@ -62,6 +62,12 @@ public sealed class StubPlugin : IAsyncDisposable
 
     public bool FailSearch { get; set; }
 
+    /// <summary>
+    /// Set to have the work gain this text: an update is then never <c>unchanged</c>, and the
+    /// book's bytes differ from any made with another value.
+    /// </summary>
+    public string? NewChapter { get; set; }
+
     // ------------------------------------------------------------ circulation (protocol 3.8)
 
     /// <summary>The PIN the stub library accepts. Anything else is auth_required.</summary>
@@ -424,7 +430,7 @@ public sealed class StubPlugin : IAsyncDisposable
             return;
         }
 
-        if (update && knownUpdated == UpdatedAt)
+        if (update && knownUpdated == UpdatedAt && NewChapter is null)
         {
             await EmitAsync(new { @event = "result", status = "unchanged" });
             return;
@@ -440,7 +446,7 @@ public sealed class StubPlugin : IAsyncDisposable
         await EmitAsync(new { @event = "log", level = "info", message = "fabricating" });
         await EmitAsync(new { @event = "progress", percent = 50.0, message = "chapter 1/2" });
 
-        var epub = BuildEpub(title, author);
+        var epub = BuildEpub(title, author, NewChapter);
 
         var artifacts = new Dictionary<string, Artifact>(StringComparer.Ordinal)
         {
@@ -681,7 +687,7 @@ public sealed class StubPlugin : IAsyncDisposable
         return string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text) as JsonObject;
     }
 
-    private static byte[] BuildEpub(string title, string author)
+    private static byte[] BuildEpub(string title, string author, string? newChapter = null)
     {
         using var buffer = new MemoryStream();
 
@@ -713,7 +719,7 @@ public sealed class StubPlugin : IAsyncDisposable
                    <spine><itemref idref="c1"/></spine>
                  </package>
                  """);
-            Write(zip, "OEBPS/chapter1.xhtml", "<html><body><p>Fabricated.</p></body></html>");
+            Write(zip, "OEBPS/chapter1.xhtml", $"<html><body><p>Fabricated.</p>{WebUtility.HtmlEncode(newChapter)}</body></html>");
         }
 
         return buffer.ToArray();

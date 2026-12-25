@@ -145,6 +145,34 @@ class SupplementTests(unittest.TestCase):
         titles = [c.title for c in epub.read_chapters(self.out)]
         self.assertEqual(["Chapter 1", "Chapter 2", "Chapter 3"], titles)
 
+    def _updated(self, primary_updated, discord_ts):
+        work = self.store.work_for_url(MIRROR_TOC)
+        self.store.ingest_chapter(work_id=work.id, chapter_key=merge.chapter_key("Chapter 2"),
+                                  source=SOURCE_DISCORD, title="Chapter 2", body_html="<p>advance</p>",
+                                  arc=None, part=2, discord_ts=discord_ts)
+        metadata = {"title": "Maidens of the Fall", "sourceUrl": MIRROR_TOC}
+        if primary_updated:
+            metadata["updated"] = primary_updated
+        return supplement.apply(self.store, base_epub(self.dir, ["Chapter 1"]), self.out,
+                                url=MIRROR_TOC, metadata=metadata).updated
+
+    def test_a_newer_discord_chapter_moves_the_updated_date(self):
+        """The site's date knows nothing of an advance copy; the book changed when it arrived."""
+        # 2026-12-19T02:53:22Z
+        self.assertEqual("2026-12-19T02:53:22Z", self._updated("2026-11-30T04:00:00Z", 1797648802.0))
+
+    def test_the_sites_date_stands_once_it_has_caught_up(self):
+        self.assertIsNone(self._updated("2026-12-25T00:00:00+00:00", 1797648802.0))
+
+    def test_a_discord_date_is_given_when_the_primary_has_none(self):
+        self.assertEqual("2026-12-19T02:53:22Z", self._updated(None, 1797648802.0))
+
+    def test_a_book_with_nothing_from_discord_states_no_date(self):
+        self.store.work_for_url(MIRROR_TOC)
+        result = supplement.apply(self.store, base_epub(self.dir, ["Chapter 1"]), self.out, url=MIRROR_TOC,
+                                  metadata={"title": "Maidens of the Fall", "sourceUrl": MIRROR_TOC})
+        self.assertIsNone(result.updated)
+
     def test_an_advance_copy_that_arrived_first_keeps_its_place(self):
         """First-seen wins: the site's later copy of a chapter Discord supplied is dropped."""
         work = self.store.work_for_url(MIRROR_TOC)

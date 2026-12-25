@@ -167,6 +167,21 @@ bindery:
         existingSecret: ""
         key: smtp-password
 
+  push:
+    # Telling the iPhone and iPad app that a book has new chapters (docs/CLIENT-API.md §3.7).
+    # Unset, the app finds out by its own background sync, which iOS runs when it pleases.
+    apns:
+      # From an APNs key made at developer.apple.com → Keys: its ten-character Key ID, the
+      # team it belongs to, and the app's bundle id.
+      keyId: ""
+      teamId: ""
+      topic: ""
+      # The key file itself (AuthKey_XXXXXXXXXX.p8), from an existing Secret:
+      #   kubectl create secret generic bindery-apns --from-file=apns-key=AuthKey_XXXXXXXXXX.p8
+      keySecret:
+        existingSecret: ""
+        key: apns-key
+
   uploads:
     # Largest file the "deposit a file" form accepts, in bytes. This also raises Kestrel's
     # request-body ceiling, so an ingress in front of Bindery needs its own body limit

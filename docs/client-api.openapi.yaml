@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Bindery Client API
-  version: "1.2"
+  version: "1.3"
   description: >
     The contract between a Bindery server and a native reading app. The prose in
     CLIENT-API.md is normative; this file is the same contract in a form a code
@@ -92,6 +92,29 @@ paths:
           description: The cover as stored
           content: { image/*: { schema: { type: string, format: binary } } }
         "404": { $ref: "#/components/responses/NotFound" }
+  /device/push:
+    put:
+      operationId: registerPush
+      summary: Say where to push news of the shelf to this device (capability push)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PushRegistration" }
+      responses:
+        "204": { description: Registered, replacing any earlier registration of this device token }
+        "400":
+          description: A provider the server does not offer, or a token or environment it cannot use
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      operationId: unregisterPush
+      summary: Stop pushing to this device
+      responses:
+        "204": { description: Nothing is registered for this device token now }
+        "401": { $ref: "#/components/responses/Unauthorized" }
   /progress:
     get:
       operationId: listProgress
@@ -222,7 +245,7 @@ components:
           type: object
           required: [version]
           properties:
-            version: { type: string, examples: ["1.2"] }
+            version: { type: string, examples: ["1.3"] }
         server:
           type: object
           required: [name, version]
@@ -237,6 +260,14 @@ components:
         capabilities:
           type: array
           items: { type: string }
+        push:
+          type: object
+          description: Present with the push capability.
+          required: [providers]
+          properties:
+            providers:
+              type: array
+              items: { type: string, examples: ["apns"] }
         telemetry:
           type: object
           description: >
@@ -245,6 +276,13 @@ components:
           required: [otlp]
           properties:
             otlp: { type: string, format: uri, description: Base URL of an OTLP/HTTP collector. }
+    PushRegistration:
+      type: object
+      required: [provider, token]
+      properties:
+        provider: { type: string, description: One of the session's push.providers., examples: ["apns"] }
+        token: { type: string, description: "What the push service issued this app. APNs: hexadecimal." }
+        environment: { type: string, enum: [production, development], default: production }
     Device:
       type: object
       required: [id]

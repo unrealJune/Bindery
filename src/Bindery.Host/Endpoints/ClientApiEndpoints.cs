@@ -5,6 +5,7 @@ using Bindery.Host.Configuration;
 using Bindery.Host.Data;
 using Bindery.Host.Library;
 using Bindery.Host.Opds;
+using Bindery.Host.Push;
 using Bindery.Host.Security;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -20,7 +21,8 @@ namespace Bindery.Host.Endpoints;
 /// <remarks>
 /// Under the catalog policy, like OPDS, and for the same reason: the credential is one a
 /// device holds. Everything here reads the caller's own shelf or writes the caller's own
-/// reading positions and highlights; nothing changes the library.
+/// reading positions and highlights, or says where to push news of that shelf to the device
+/// itself; nothing changes the library.
 /// </remarks>
 public static class ClientApiEndpoints
 {
@@ -28,7 +30,7 @@ public static class ClientApiEndpoints
 
     public const string V1 = Prefix + "/v1";
 
-    public const string ApiVersion = "1.2";
+    public const string ApiVersion = "1.3";
 
     private const int MaxHrefLength = 400;
 
@@ -38,7 +40,8 @@ public static class ClientApiEndpoints
             .RequireAuthorization(AuthPolicies.ReadCatalog)
             .WithTags("Client API");
 
-        api.MapGet("/", async (ClaimsPrincipal user, BinderyDbContext db, IOptions<BinderyOptions> options, CancellationToken ct) =>
+        api.MapGet("/", async (
+            ClaimsPrincipal user, BinderyDbContext db, DevicePushService push, IOptions<BinderyOptions> options, CancellationToken ct) =>
         {
             var subject = Identity.SubjectOf(user);
             var person = await db.Users.AsNoTracking().FirstOrDefaultAsync(row => row.Subject == subject, ct);
@@ -49,7 +52,8 @@ public static class ClientApiEndpoints
                 new ServerInfo(options.Value.CatalogTitle, ThisAssembly.Version),
                 new AccountInfo(person?.DisplayName),
                 new DeviceInfo(ReadProgressService.TokenIdOf(user), isToken ? user.Identity?.Name : null),
-                ["progress", "highlights"],
+                push.Providers.Count > 0 ? ["progress", "highlights", "push"] : ["progress", "highlights"],
+                push.Providers.Count > 0 ? new PushInfo(push.Providers) : null,
                 TelemetryInfo.From(options.Value.ClientTelemetryOtlp)));
         });
 
@@ -91,6 +95,28 @@ public static class ClientApiEndpoints
         api.MapGet("/books/{id:guid}/cover", (
             Guid id, ClaimsPrincipal user, CatalogService catalog, LibraryStore library, CancellationToken ct) =>
             OpdsEndpoints.ImageAsync(id, user, catalog, library, ct));
+
+        // ------------------------------------------------------------ push (§3.7)
+
+        api.MapPut("/device/push", async (
+            [FromBody] PushRegistration? body, ClaimsPrincipal user, DevicePushService push, CancellationToken ct) =>
+        {
+            if (push.Problem(body?.Provider, body?.Token, body?.Environment) is { } problem)
+            {
+                return Results.BadRequest(new ErrorView("invalid_push", problem));
+            }
+
+            await push.RegisterAsync(
+                Identity.SubjectOf(user), ReadProgressService.TokenIdOf(user), body!.Provider!, body.Token!, body.Environment, ct);
+
+            return Results.NoContent();
+        });
+
+        api.MapDelete("/device/push", async (ClaimsPrincipal user, DevicePushService push, CancellationToken ct) =>
+        {
+            await push.UnregisterAsync(Identity.SubjectOf(user), ReadProgressService.TokenIdOf(user), ct);
+            return Results.NoContent();
+        });
 
         // ------------------------------------------------------------ reading positions (§4)
 
@@ -170,6 +196,8 @@ public sealed record SessionView(
     DeviceInfo Device,
     IReadOnlyList<string> Capabilities,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    PushInfo? Push,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     TelemetryInfo? Telemetry);
 
 /// <summary>Where clients may send their own diagnostics (docs/CLIENT-API.md §3.1).</summary>
@@ -181,6 +209,11 @@ public sealed record TelemetryInfo(string Otlp)
             ? new TelemetryInfo(uri.ToString().TrimEnd('/'))
             : null;
 }
+
+/// <summary>The push services the server can send through (docs/CLIENT-API.md §3.7).</summary>
+public sealed record PushInfo(IReadOnlyList<string> Providers);
+
+public sealed record PushRegistration(string? Provider, string? Token, string? Environment);
 
 public sealed record ApiInfo(string Version);
 

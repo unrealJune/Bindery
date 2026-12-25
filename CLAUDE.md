@@ -144,6 +144,10 @@ the host (`Endpoints/ClientApiEndpoints.cs`), then the clients.
   record must change them (`ClientShelf`).
 - **Positions are per device, read newest-wins per person** (`ReadProgressService`). They
   share the table with kosync pushes; do not give either a private copy.
+- **Push tells a device its shelf moved; it is not the notification outbox** (§3.7,
+  `DevicePushService`). The host writes the text from the book's title when a held book is
+  filed with different files; a plugin never does. Registrations are per feed token, are in
+  no sidecar, and devices put them back on launch. Never log a device token or the APNs key.
 
 ```bash
 cd clients/android && ./gradlew :app:testDebugUnitTest :app:assembleDebug
