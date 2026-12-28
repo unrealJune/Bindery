@@ -77,6 +77,26 @@ Library then shows the Bindery folder as the shelf.
   networks…" and "Connecting to…" messages are for connections someone asked for, and the
   status bar's Wi-Fi icon shows the rest; *Turn Wi-Fi on to sync* sets it to when useful, only
   while charging, or never.
+- **USB without leaving (Kindle).** Plugged into a computer, it offers to share the
+  Kindle's files; *USB file transfer* in the menu does the same. KOReader steps aside —
+  it lives on the drive a Kindle hands over, so it cannot stay — the computer gets the
+  drive as usual, and ejecting or unplugging brings KOReader straight back. The Kindle's
+  own interface is never started. It works by adding a few lines to KOReader's launcher
+  (`kindleusb.lua` says which, and puts them back after a KOReader update); the first
+  time, KOReader has to be left and opened once more for them to take effect.
+- **The Kindle's interface stays stopped.** Started with it stopped (as ZenOS's launcher
+  does), KOReader can still end up with it running underneath — Java and a dozen
+  services — if it was stopped while still starting. The plugin notices, a minute after
+  starting and after each wake, and stops it again. On a Voyage that was the difference
+  between about 18% and about 2% of the battery per hour awake.
+- **Amazon's transfer service is stopped while reading (Kindle).** `tmd` talks to the
+  Kindle's interface; left running with that interface stopped it has been found using the
+  whole processor, about 200 mA against 16. The plugin stops it at start and starts it
+  again when KOReader's launcher exits (`kindlequiet.sh`).
+- **A position is never sent inside a page turn.** It goes once the page has been still
+  for a few seconds; the request used to hold the turn for as long as the server took.
+- **Telemetry records how busy the processor was** between events (`busy`, a percentage),
+  so a process running away with the battery shows in the report.
 - **Telemetry can go to your collector.** If the Bindery server names an OpenTelemetry
   collector (`bindery.clientTelemetryOtlp` in the chart, `docs/CLIENT-API.md` §3.1), the
   recorded events are sent to it as OTLP logs under `service.name=bindery-koreader`,
@@ -111,6 +131,8 @@ way: a host that puts a sign-in page in front of `/client/v1` will not work.
 | `bindery.koplugin/annotator.lua` | The open book's annotations: describing one in words, and finding words in the book |
 | `bindery.koplugin/telemetry.lua` | The battery and sync record, its summary, and its OTLP form. Pure |
 | `bindery.koplugin/policy.lua` | When Wi-Fi may be turned on to sync. Pure |
+| `bindery.koplugin/kindleusb.lua` | Kindle only: the launcher change behind USB file transfer, and when to stop the Kindle's own interface again. Its decisions are pure |
+| `bindery.koplugin/usbmode.sh` | Kindle only: run by the launcher while KOReader is away, hands the drive to the computer and takes it back |
 | `spec/run.lua` | Tests for the pure parts |
 
 ```bash

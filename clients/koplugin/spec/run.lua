@@ -397,5 +397,61 @@ do
     check("every annotation made here keeps a time of its own", H.freeTime({ mark("a", 0), mark("b", 1) }, T0) == H.toLocal(T0 + 2))
 end
 
+-- telemetry: how busy the processor was
+do
+    local Telemetry = require("telemetry")
+    local a = "cpu  100 0 100 800 0 0 0 0 0 0"
+    check("an idle stretch reads as idle", Telemetry.busy(a, "cpu  100 0 100 1800 0 0 0 0 0 0") == 0)
+    check("a runaway process reads as busy", Telemetry.busy(a, "cpu  100 1000 100 800 0 0 0 0 0 0") == 100)
+    check("waiting for the disk is not being busy", Telemetry.busy(a, "cpu  150 0 150 1200 500 0 0 0 0 0") == 10)
+    check("no earlier reading, or none at all, is not a figure", Telemetry.busy(nil, a) == nil and Telemetry.busy(a, a) == nil and Telemetry.busy(a, "junk") == nil)
+end
+
+-- kindleusb: the call added to KOReader's launcher
+do
+    local KindleUsb = require("kindleusb")
+    local launcher = table.concat({
+        "#!/bin/sh",
+        "RETURN_VALUE=85",
+        'while [ "${RETURN_VALUE}" -eq 85 ]; do',
+        "    ko_update_check",
+        "",
+        '    ./reader.lua "$@" >>crash.log 2>&1',
+        "    RETURN_VALUE=$?",
+        "done",
+        "exit ${RETURN_VALUE}",
+        "",
+    }, "\n")
+    local patched, changed = KindleUsb.patchLauncher(launcher)
+    check("the launcher gains the call", changed == true and KindleUsb.isPatched(patched))
+    local run = patched:find("RETURN_VALUE=$?", 1, true)
+    local hook = patched:find("/var/tmp/bindery-usb.sh", 1, true)
+    local done = patched:find("\ndone\n", 1, true)
+    check("the call sits inside the restart loop, after KOReader returns", run and hook and done and run < hook and hook < done)
+    check("leaving for USB restarts KOReader", patched:find('-eq 86', 1, true) and patched:find("RETURN_VALUE=85; else RETURN_VALUE=0", 1, true))
+    check("nothing else in the launcher changes", patched:gsub("    # bindery%-usb.-\n    fi\n", "") == launcher)
+    local again, changed_again = KindleUsb.patchLauncher(patched)
+    check("patching twice changes nothing", again == patched and changed_again == false)
+    check("an unknown launcher is left alone", KindleUsb.patchLauncher("#!/bin/sh\nexec ./reader.lua\n") == nil)
+    check("no launcher at all is left alone", KindleUsb.patchLauncher(nil) == nil)
+
+    -- the stock interface coming back underneath
+    check("a launcher asked to stop the interface is known", KindleUsb.wantsFrameworkStopped("/bin/sh /var/tmp/koreader.sh --framework_stop"))
+    check("one that was not is left alone", not KindleUsb.wantsFrameworkStopped("/bin/sh /var/tmp/koreader.sh --kual") and not KindleUsb.wantsFrameworkStopped(nil))
+    local stat = "32448 (cvm (x)) S 32010 32010 32010 0 -1 4202752 9 0 0 0 5 3 0 0 20 0 30 0 47815000 123 456"
+    check("a process's age comes from its start and the uptime", near(KindleUsb.processAge(stat, "478250.00 400000.00"), 100))
+    check("an unreadable process has no age", KindleUsb.processAge(nil, "1.0 1.0") == nil and KindleUsb.processAge("junk", "1.0") == nil)
+    check("no interface running: nothing to do", KindleUsb.frameworkAction(true, nil) == "leave")
+    check("one still starting is not stopped yet", KindleUsb.frameworkAction(true, 30) == "wait")
+    check("one that has settled is stopped", KindleUsb.frameworkAction(true, 300) == "stop")
+    check("one the person wanted running is left", KindleUsb.frameworkAction(false, 300) == "leave")
+
+    -- Amazon's idle services
+    check("the services are stopped until the launcher goes", KindleUsb.quietCommand("30139") == "/var/tmp/bindery-quiet.sh 30139 tmd >/dev/null 2>&1")
+    check("only plain job names reach the shell", KindleUsb.quietCommand(42, { "tmd", "x; reboot", "$(id)", "rcm" }) == "/var/tmp/bindery-quiet.sh 42 tmd rcm >/dev/null 2>&1")
+    check("no launcher, or init, is nothing to wait for", KindleUsb.quietCommand(nil) == nil and KindleUsb.quietCommand("1") == nil and KindleUsb.quietCommand("12; reboot") == nil)
+    check("no jobs is no command", KindleUsb.quietCommand(42, {}) == nil)
+end
+
 print(string.format("%d passed, %d failed", passed, failed))
 os.exit(failed == 0 and 0 or 1)

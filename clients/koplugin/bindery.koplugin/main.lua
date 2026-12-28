@@ -32,6 +32,7 @@ local Annotator = require("annotator")
 local Api = require("binderyapi")
 local Downloader = require("downloader")
 local Highlights = require("highlights")
+local KindleUsb = require("kindleusb")
 local Locator = require("locator")
 local Policy = require("policy")
 local Shelf = require("shelf")
@@ -61,6 +62,9 @@ local SESSION_EVERY = 24 * 60 * 60
 local PLUGIN_VERSION = "0.1.0"
 local CHECK_EVERY = 15 * 60   -- seconds between unprompted "has anything changed?" requests
 local PUSH_EVERY = 10 * 60    -- seconds between positions sent while reading
+-- A position is sent once the page has been still this long, never inside a page turn:
+-- the request holds the interface for as long as the server takes to answer.
+local PUSH_SETTLE = 4
 
 local function settings()
     if not store then
@@ -76,7 +80,16 @@ local function marked()
     return marks
 end
 
+local function cpu_line()
+    local file = io.open("/proc/stat", "r")
+    if not file then return nil end
+    local line = file:read("*l")
+    file:close()
+    return line
+end
+
 local telemetry
+local last_cpu
 local function record(event, fields)
     if not telemetry then
         telemetry = Telemetry.new{
@@ -84,10 +97,14 @@ local function record(event, fields)
             enabled = settings():nilOrTrue("telemetry"),
             probe = function()
                 local power = Device:getPowerDevice()
+                local cpu = cpu_line()
+                local busy = Telemetry.busy(last_cpu, cpu)
+                last_cpu = cpu
                 return {
                     battery = power:getCapacity(),
                     charging = power:isCharging() and true or false,
                     wifi = NetworkMgr:isWifiOn() and true or false,
+                    busy = busy, -- % of the processor used since the last event
                 }
             end,
         }
@@ -1308,6 +1325,13 @@ function Bindery:init()
     if not started_once then
         started_once = true
         record("start")
+        -- KOReader's launcher is replaced by its updates: keep our call in it.
+        if Device:isKindle() then
+            local state = KindleUsb.install(lfs.currentdir())
+            if state ~= "ready" then logger.info("Bindery: USB launcher hook:", state) end
+            UIManager:scheduleIn(60, function() self:quietFramework() end)
+            if KindleUsb.quietServices(self.path) then record("services_quieted") end
+        end
     end
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
@@ -1387,20 +1411,39 @@ function Bindery:onReaderReady()
 end
 
 function Bindery:onPageUpdate()
+    if self.push_waiting then
+        -- Still turning pages: keep waiting for one that stays.
+        UIManager:unschedule(self.push_waiting)
+        UIManager:scheduleIn(PUSH_SETTLE, self.push_waiting)
+        return
+    end
     if self.last_push and os.time() - self.last_push < PUSH_EVERY then return end
     if not self.last_push then
         self.last_push = os.time() -- opening a book is not reading it
         return
     end
-    if self:openBook() then
+    if not self:openBook() then return end
+    self.last_push = os.time()
+    self.push_waiting = function()
+        self.push_waiting = nil
+        if not self.ui.document or not self:openBook() then return end
         self:push()
         -- A book can stay open for weeks: do not wait for it to be closed.
         self:autoSync("reading")
+    end
+    UIManager:scheduleIn(PUSH_SETTLE, self.push_waiting)
+end
+
+function Bindery:cancelWaitingPush()
+    if self.push_waiting then
+        UIManager:unschedule(self.push_waiting)
+        self.push_waiting = nil
     end
 end
 
 function Bindery:onCloseDocument()
     if self.send_highlights then UIManager:unschedule(self.send_highlights) end
+    self:cancelWaitingPush() -- the close sends the place itself
     if self:openBook() then self:push() end
     record("book_closed")
     -- Anything that arrived for the shelf while reading — including a new version of
@@ -1412,12 +1455,14 @@ function Bindery:onCloseDocument()
 end
 
 function Bindery:onSuspend()
+    self:cancelWaitingPush()
     if self.ui.document and self:openBook() then self:push() end
     record("suspend")
 end
 
 function Bindery:onResume()
     record("resume")
+    UIManager:scheduleIn(60, function() self:quietFramework() end)
     -- Give Wi-Fi a moment to come back before deciding there is none.
     UIManager:scheduleIn(15, function()
         if self.ui.document and self:openBook() and NetworkMgr:isOnline() then
@@ -1428,8 +1473,50 @@ function Bindery:onResume()
     end)
 end
 
+--- Hands the drive to a computer: KOReader steps aside and comes back by itself.
+function Bindery:usbTransfer()
+    if not KindleUsb.ready() then
+        say(_("USB file transfer needs KOReader to be started once more first: leave it completely (Exit, not Restart) and open it again."))
+        return
+    end
+    if not KindleUsb.stage(self.path) then
+        say(_("USB file transfer could not be prepared."))
+        return
+    end
+    record("usb_mode")
+    -- As KOReader's own USB mode does where it has one: close the book, then leave with
+    -- the code the launcher takes as "hand the drive over and start me again".
+    UIManager:broadcastEvent(Event:new("Close"))
+    UIManager:quit(KindleUsb.EXIT_CODE)
+end
+
+--- Keeps the Kindle's own interface from running underneath KOReader (see kindleusb.lua).
+function Bindery:quietFramework()
+    if not Device:isKindle() then return end
+    local action = KindleUsb.checkFramework()
+    if action == "wait" then
+        UIManager:scheduleIn(KindleUsb.FRAMEWORK_SETTLED_AFTER, function() self:quietFramework() end)
+    elseif action == "stop" then
+        record("framework_stopped_again")
+        logger.info("Bindery: the Kindle interface was running under KOReader; stopping it")
+        KindleUsb.stopFramework()
+    end
+end
+
+function Bindery:offerUsbTransfer()
+    if not Device:isKindle() or not KindleUsb.ready() or not KindleUsb.computerConnected() then return end
+    UIManager:show(ConfirmBox:new{
+        text = _("Connected to a computer.\n\nShare this Kindle's files over USB? Your book closes, and everything comes back when you eject the Kindle or unplug it."),
+        ok_text = _("Share files"),
+        cancel_text = _("Just charge"),
+        ok_callback = function() self:usbTransfer() end,
+    })
+end
+
 function Bindery:onCharging()
     record("charging")
+    -- A computer takes a moment to show itself; a wall charger never does.
+    UIManager:scheduleIn(3, function() self:offerUsbTransfer() end)
     -- On the charger is the one time a connection costs nothing that matters.
     UIManager:scheduleIn(5, function() self:autoSync("charging") end)
 end
@@ -1520,6 +1607,12 @@ function Bindery:settingsItems()
             enabled_func = function() return self.ui.document ~= nil and self:openBook() ~= nil end,
             callback = function() self:handOff() end,
             separator = true,
+        },
+        {
+            text = _("USB file transfer"),
+            help_text = _("Lets a connected computer see this Kindle's files without leaving for the Kindle's own interface. KOReader steps aside while the computer has the drive and comes back when you eject or unplug."),
+            enabled_func = function() return Device:isKindle() end,
+            callback = function() self:usbTransfer() end,
         },
         {
             text = _("Only Bindery on this device"),

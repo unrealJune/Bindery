@@ -152,6 +152,29 @@ function Telemetry:clear()
 end
 
 --[[--
+How busy the processor was between two readings of the first line of /proc/stat, as a
+percentage, or nil when it cannot be told. A reader that is only being read idles; a high
+figure with nothing happening is something running away with the battery.
+]]
+function Telemetry.busy(before, after)
+    local function totals(line)
+        if type(line) ~= "string" or not line:match("^cpu%s") then return nil end
+        local values = {}
+        for number in line:gmatch("%d+") do values[#values + 1] = tonumber(number) end
+        if #values < 4 then return nil end
+        local all = 0
+        for _, value in ipairs(values) do all = all + value end
+        -- idle is the fourth figure, time waiting for the disk the fifth
+        return all, values[4] + (values[5] or 0)
+    end
+    local all_before, idle_before = totals(before)
+    local all_after, idle_after = totals(after)
+    if not all_before or not all_after or all_after <= all_before then return nil end
+    local idle = (idle_after - idle_before) / (all_after - all_before)
+    return math.floor((1 - math.max(0, math.min(1, idle))) * 100 + 0.5)
+end
+
+--[[--
 What the events say about where the battery went.
 
 Time is split into asleep (suspend → resume) and awake (resume or start → suspend). A
