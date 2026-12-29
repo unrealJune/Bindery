@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,8 @@ import app.bindery.ui.reader.ReaderChrome
 import app.bindery.ui.reader.ReaderFoot
 import app.bindery.ui.reader.TextSettings
 import app.bindery.ui.settings.SettingsContent
+import app.bindery.ui.share.ShareDialog
+import app.bindery.ui.share.ShareState
 import app.bindery.ui.theme.BinderyTheme
 import app.bindery.ui.theme.readerPalette
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -98,8 +101,19 @@ class ScreensTest {
     @Test fun settingsLight() = once("settings", false) { SettingsContent(pairing, SyncSettings(), now - 600_000, SyncState(), {}, {}, {}, {}, {}) }
     @Test fun settingsDark() = once("settings", true) { SettingsContent(pairing, SyncSettings(), now - 600_000, SyncState(), {}, {}, {}, {}, {}) }
 
-    @Test fun pairLight() = once("pair", false) { PairContent(false, "books.example.com", "", false, null, false, {}, {}, {}, {}) }
-    @Test fun pairDark() = once("pair", true) { PairContent(true, "https://books.example.com", "abc", false, null, true, {}, {}, {}, {}) }
+    @Test fun pairLight() = once("pair", false) { PairContent("books.example.com", false, null, false, {}, {}, {}) }
+    @Test fun pairDark() = once("pair", true) { PairContent("http://books.example.com", false, "That sign-in expired. Try again.", true, {}, {}, {}) }
+
+    @Test fun shareSent() = share("share-sent", ShareState.Sent)
+    @Test fun shareSignIn() = share("share-sign-in", ShareState.NeedsSignIn("This device can read your shelf but not add to it. Sign in to let it, then share this again."))
+    @Test fun shareProblem() = share("share-problem", ShareState.Problem("Couldn't reach Home library.", canRetry = true))
+
+    /** A dialog is a window of its own, so it is the dialog that is captured. */
+    private fun share(name: String, state: ShareState) {
+        compose.setContent { BinderyTheme(dark = false, dynamic = false) { ShareDialog("https://example.com/story/1", state, {}, {}, {}) } }
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/$name-light.png")
+    }
 
     @Composable
     private fun Page(dark: Boolean) {

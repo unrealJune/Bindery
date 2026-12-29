@@ -96,7 +96,7 @@ class SyncEngine(
             throw e
         } catch (e: UnauthorizedException) {
             prefs.setRejected(true)
-            _state.value = SyncState(error = "This device is no longer paired. Pair it again to keep syncing.")
+            _state.value = SyncState(error = "This device is no longer signed in. Sign in again to keep syncing.")
             SyncOutcome(failed = true)
         } catch (e: IOException) {
             _state.value = SyncState(error = "Couldn't reach ${pairing.serverName}. Your downloaded books still open.")

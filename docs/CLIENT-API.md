@@ -60,14 +60,16 @@ one issued before this existed.
 
 ### 2.1 Pairing
 
-A client needs two values: the server's base URL and a token. They can be typed, or
+For a client that cannot sign in (§2.2), or has not learned to. The Android app only signs in.
+
+Such a client needs two values: the server's base URL and a token. They can be typed, or
 delivered together by a link the *Readers* page renders after issuing a token:
 
 ```
 bindery://pair?server=https%3A%2F%2Fbooks.example.com&token=<token>
 ```
 
-A client registers the `bindery` scheme, and on receiving such a link must show the server
+It registers the `bindery` scheme, and on receiving such a link must show the server
 address and ask the person before trusting it. The first request after pairing is
 `GET /client/v1/`.
 
@@ -107,7 +109,7 @@ the server URL, not to `/client/v1`.
    under *Readers*. `400` `invalid_code` for a code that is unknown, used, expired, or not this
    verifier's; start again.
 
-A server older than 1.3 has no `/connect`, and pairing with a token (§2.1) always works.
+A server older than 1.3 has no `/connect`, and pairing with a token (§2.1) is the only way in.
 
 ## 3. Resources
 

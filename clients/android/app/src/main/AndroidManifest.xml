@@ -33,12 +33,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- docs/CLIENT-API.md §2.1: bindery://pair?server=…&token=… -->
+            <!-- docs/CLIENT-API.md §2.2: bindery://signin?code=…&state=…, the browser coming back -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="bindery" android:host="pair" />
+                <data android:scheme="bindery" android:host="signin" />
             </intent-filter>
 
             <!-- docs/CLIENT-API.md §4.6: bindery://position?book=…, a place handed over by QR code -->
@@ -47,6 +47,20 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="bindery" android:host="position" />
+            </intent-filter>
+        </activity>
+
+        <!-- The share sheet: a link from any app, sent to the server (docs/CLIENT-API.md §7). -->
+        <activity
+            android:name=".ShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Bindery.Share">
+            <intent-filter android:label="@string/share_label">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
 

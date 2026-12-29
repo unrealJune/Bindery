@@ -23,11 +23,11 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.bindery.ui.book.BookScreen
 import app.bindery.ui.library.LibraryScreen
-import app.bindery.ui.pair.PairRequest
 import app.bindery.ui.pair.PairScreen
 import app.bindery.ui.reader.ReaderScreen
 import app.bindery.ui.settings.SettingsScreen
 import app.bindery.data.Handoff
+import app.bindery.data.SignInReturn
 import app.bindery.ui.theme.BinderyTheme
 import kotlinx.coroutines.flow.map
 
@@ -36,14 +36,16 @@ class MainActivity : ComponentActivity() {
     /** Set while a book is open: true for volume-down (next page), false for volume-up. */
     var volumeKeys: ((Boolean) -> Unit)? = null
 
-    private var pairRequest by mutableStateOf<PairRequest?>(null)
+    private var signedIn by mutableStateOf<SignInReturn?>(null)
+    private var wantsSignIn by mutableStateOf(false)
     private var handoff by mutableStateOf<Handoff?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            pairRequest = intent.pairRequest()
+            signedIn = intent.signedIn()
+            wantsSignIn = intent.action == ACTION_SIGN_IN
             handoff = intent.handoff()
         }
 
@@ -61,7 +63,6 @@ class MainActivity : ComponentActivity() {
                         else -> {
                             val nav = rememberNavController()
                             var tag by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-                            val request = pairRequest
 
                             // A place from another device: keep it if it is newer than the
                             // one held here, then open the book. The reader starts from the
@@ -81,18 +82,21 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
 
-                            LaunchedEffect(request) {
-                                if (request != null && nav.currentDestination?.route != "pair") nav.navigate("pair")
+                            LaunchedEffect(signedIn, wantsSignIn) {
+                                if (signedIn != null || wantsSignIn) {
+                                    wantsSignIn = false
+                                    if (nav.currentDestination?.route != "pair") nav.navigate("pair")
+                                }
                             }
 
                             NavHost(nav, startDestination = if (isPaired) "library" else "pair") {
                                 composable("pair") {
                                     PairScreen(
-                                        request = request,
+                                        signedIn = signedIn,
+                                        onSignedInHandled = { signedIn = null },
                                         canCancel = nav.previousBackStackEntry != null,
-                                        onCancel = { pairRequest = null; nav.popBackStack() },
+                                        onCancel = { nav.popBackStack() },
                                         onPaired = {
-                                            pairRequest = null
                                             nav.navigate("library") { popUpTo(0) }
                                         },
                                     )
@@ -135,7 +139,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.pairRequest()?.let { pairRequest = it }
+        intent.signedIn()?.let { signedIn = it }
+        if (intent.action == ACTION_SIGN_IN) wantsSignIn = true
         intent.handoff()?.let { handoff = it }
     }
 
@@ -158,11 +163,12 @@ class MainActivity : ComponentActivity() {
     private fun Intent.handoff(): Handoff? =
         if (action == Intent.ACTION_VIEW) Handoff.parse(dataString) else null
 
-    /** docs/CLIENT-API.md §2.1 — `bindery://pair?server=…&token=…`. */
-    private fun Intent.pairRequest(): PairRequest? {
-        val uri = data?.takeIf { action == Intent.ACTION_VIEW && it.scheme == "bindery" && it.host == "pair" } ?: return null
-        val server = uri.getQueryParameter("server")?.takeIf { it.isNotBlank() } ?: return null
-        val token = uri.getQueryParameter("token")?.takeIf { it.isNotBlank() } ?: return null
-        return PairRequest(server, token)
+    /** docs/CLIENT-API.md §2.2 — the browser coming back from signing in. */
+    private fun Intent.signedIn(): SignInReturn? =
+        if (action == Intent.ACTION_VIEW) SignInReturn.parse(dataString) else null
+
+    companion object {
+        /** Open on the sign-in screen: how the share sheet sends someone who can't add books yet. */
+        const val ACTION_SIGN_IN = "app.bindery.SIGN_IN"
     }
 }

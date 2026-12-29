@@ -164,7 +164,7 @@ fun SettingsContent(
                             listOfNotNull(
                                 listOfNotNull(paired.accountName, paired.deviceName?.let { "as “$it”" }).joinToString(" ").ifEmpty { null },
                                 when {
-                                    paired.rejected -> "The server refused this device's token"
+                                    paired.rejected -> "The server no longer accepts this device"
                                     sync.running -> "Syncing now…"
                                     lastSync != null -> "Synced ${DateUtils.getRelativeTimeSpanString(lastSync, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString().lowercase()}"
                                     else -> "Not synced yet"
@@ -175,7 +175,7 @@ fun SettingsContent(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (paired.rejected) {
-                                Button(onClick = onPair, shapes = ButtonDefaults.shapes()) { Text("Pair again") }
+                                Button(onClick = onPair, shapes = ButtonDefaults.shapes()) { Text("Sign in again") }
                             } else {
                                 Button(
                                     onClick = onSync, enabled = !sync.running, shapes = ButtonDefaults.shapes(),
@@ -216,6 +216,16 @@ fun SettingsContent(
                     "Bindery also checks whenever you open the app or pull down on the shelf.",
                     style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp),
                 )
+            }
+
+            // Paired with a read-only token, before this app could sign in.
+            if (pairing != null && !pairing.rejected && !pairing.canAddBooks) {
+                ListGroup("Adding books") {
+                    GroupLine(
+                        0, 1, "Share links to Bindery", "Sign in on this device to add books from other apps' share menus.",
+                        trailing = { TextButton(onClick = onPair) { Text("Sign in") } },
+                    )
+                }
             }
 
             ListGroup("About") {
