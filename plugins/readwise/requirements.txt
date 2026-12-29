@@ -1,4 +1,4 @@
 # Deliberately short. Everything that reads a shared page — fetching, parsing, cleaning,
 # binding — is the standard library, so it is unit tested with no dependencies at all.
-fastapi==0.168.4
+fastapi==0.168.5
 uvicorn[standard]==0.58.0
