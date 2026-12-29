@@ -13,6 +13,8 @@ services:
         condition: service_healthy
       wpserial:
         condition: service_healthy
+      readwise:
+        condition: service_healthy
     ports:
       - "8080:8080"
     environment:
@@ -34,6 +36,10 @@ services:
       Bindery__Plugins__Registry__3__Name: wpserial
       Bindery__Plugins__Registry__3__BaseUrl: http://wpserial:8080
       Bindery__Plugins__Registry__3__Enabled: "true"
+      # 4 is taken by docker-compose.annas-archive.yml.
+      Bindery__Plugins__Registry__5__Name: readwise
+      Bindery__Plugins__Registry__5__BaseUrl: http://readwise:8080
+      Bindery__Plugins__Registry__5__Enabled: "true"
       # Notifications land as .eml files in the data volume: real mail, sent nowhere. Point
       # Host/Port/From/Username/Password at an SMTP server instead to deliver for real.
       Bindery__Notifications__Email__Enabled: "true"
@@ -129,9 +135,28 @@ services:
       retries: 3
       start_period: 10s
 
+  readwise:
+    build:
+      context: ../plugins/readwise
+      dockerfile: Dockerfile
+    image: bindery-plugin-readwise:dev
+    environment:
+      BINDERY_PLUGIN_TOKEN: dev-plugin-token
+      BINDERY_PLUGIN_PORT: "8080"
+    # Scratch for artifacts in flight, nothing durable.
+    volumes:
+      - readwise-work:/work
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
 volumes:
   bindery-data:
   bindery-library:
   fanficfare-work:
   hedgerow-work:
   wpserial-work:
+  readwise-work:

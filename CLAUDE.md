@@ -42,6 +42,7 @@ plugins/fanficfare/         Reference plugin: FastAPI service + Dockerfile
 plugins/hedgerow/           Discord advance-copy supplement (§3.9; sandboxed UI, notify)
 plugins/bibliocommons/      Library circulation (protocol §3.8): SPL, KCLS, any BiblioCommons
 plugins/wpserial/           WordPress-hosted web serials: TOC + Next-link crawl, stdlib-only
+plugins/readwise/           Articles shared from Readwise Reader; stdlib-only, no account needed
 plugins/annas-archive/      Opt-in archive search and member downloads; per-person key
 docs/CIRCULATION.md         Hold/loan lifecycle and the notification subsystem
 deploy/helm/bindery/        Helm chart — also the plugin install mechanism
@@ -105,6 +106,13 @@ cd plugins/wpserial && python -m unittest discover -s tests -t .
 
 Its heuristics are theme-agnostic on purpose. Fix a site by improving what WordPress-generic
 signal is read (`app/site.py`), not by adding a branch for that site's host name.
+
+The Readwise shared-link plugin is stdlib-only as well, tested on synthetic pages. It is not the
+host's Readwise highlight sync (below), and shares nothing with it:
+
+```bash
+cd plugins/readwise && python -m unittest discover -s tests -t .
+```
 
 ## Conventions
 

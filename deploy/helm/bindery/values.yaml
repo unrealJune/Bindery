@@ -279,6 +279,19 @@ plugins:
       storageClass: ""
       existingClaim: ""
 
+  # Articles shared from Readwise Reader: paste a readwise.io/reader/shared/... link. Needs no
+  # account or key — a shared page is public — and is unrelated to bindery's own Readwise
+  # highlight sync. /work is scratch; no PVC is needed.
+  - name: readwise
+    enabled: true
+    mode: sidecar
+    image: ghcr.io/OWNER/bindery-plugin-readwise:0.1.0
+    port: 8085
+    resources:
+      limits:
+        memory: 256Mi
+    configSecret: ""
+
   # Opt in to sending unified-search queries to the archive. Member keys are per person
   # in Bindery Settings, never in values. /work is scratch; no PVC is needed.
   - name: annas-archive

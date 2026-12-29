@@ -62,6 +62,12 @@ jobs:
         run: python -m unittest discover -s tests -t . --verbose
         working-directory: plugins/wpserial
 
+      # Page reading, tags, cleaning, and binding for Readwise shared links, stdlib-only,
+      # against synthetic pages of the real shape and a fake fetcher.
+      - name: Readwise shared links unit tests
+        run: python -m unittest discover -s tests -t . --verbose
+        working-directory: plugins/readwise
+
       # Finds and draws highlights in both native readers, which each carry a copy. Node's own
       # test runner, no packages; it also fails when the two copies differ.
       - name: Highlight script tests
@@ -436,6 +442,66 @@ jobs:
         run: |
           docker rm -f plugin || true
           docker volume rm wpserial-work || true
+
+  # The Readwise shared-link plugin, run as it ships. Offline only: a shared link belongs to
+  # the person who made it and can be withdrawn, so no live one is pinned here.
+  readwise-conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BINDERY_PLUGIN_TOKEN: conformance-ci
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build plugin image
+        uses: docker/build-push-action@v7
+        with:
+          context: plugins/readwise
+          file: plugins/readwise/Dockerfile
+          push: false
+          load: true
+          tags: bindery-plugin-readwise:ci
+          cache-from: type=gha,scope=readwise
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=readwise,mode=max' || '' }}
+
+      - name: Start plugin
+        run: |
+          docker run -d --name plugin \
+            -p 8080:8080 \
+            -e BINDERY_PLUGIN_TOKEN="$BINDERY_PLUGIN_TOKEN" \
+            -v readwise-work:/work \
+            --read-only \
+            --tmpfs /tmp:rw,size=16m \
+            bindery-plugin-readwise:ci
+
+      - name: Wait for health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/healthz >/dev/null 2>&1; then
+              echo "healthy after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "plugin never became healthy"; exit 1
+
+      - name: Conformance suite
+        run: |
+          python tests/conformance/run.py \
+            --base-url http://localhost:8080 \
+            --token "$BINDERY_PLUGIN_TOKEN" \
+            --no-color
+
+      - name: Plugin logs
+        if: always()
+        run: docker logs plugin || true
+
+      - name: Stop plugin
+        if: always()
+        run: |
+          docker rm -f plugin || true
+          docker volume rm readwise-work || true
 
   annas-archive-conformance:
     runs-on: ubuntu-latest
