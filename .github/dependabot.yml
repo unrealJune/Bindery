@@ -256,3 +256,8 @@ updates:
     groups:
       actions:
         patterns: ['*']
+    ignore:
+      # 4.4.0 breaks every iOS upload from the macOS runner, and no pull request check runs
+      # one, so a bump merges itself and main's builds fail. Move it by hand, after an iOS
+      # build from the branch has uploaded (mobile-build-platform.yml).
+      - dependency-name: tailscale/github-action

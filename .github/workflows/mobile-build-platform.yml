@@ -144,8 +144,10 @@ jobs:
       # The ephemeral node is torn down at job end. Nothing prints the tailnet topology.
       # Held at 4.1.2: with 4.4.0 every upload from the macOS runner failed straight after
       # connecting, though Linux was fine. Try an iOS build from the branch before moving it on.
+      # Pull request checks never upload, so they cannot catch this: .github/dependabot.yml
+      # ignores the action to keep a bump from merging itself.
       - name: Connect to Tailscale
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4.1.2
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
