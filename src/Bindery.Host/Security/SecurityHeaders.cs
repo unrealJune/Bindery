@@ -41,6 +41,15 @@ public static class SecurityHeaders
     }
 
     /// <summary>
+    /// Lets this response's form end at the native app. Browsers hold every hop of a form's
+    /// redirect chain to <c>form-action</c>, and the connect page's last one is
+    /// <c>bindery://signin</c>. That page only: nothing else has a reason to leave for an app.
+    /// </summary>
+    public static void AllowReturnToApp(HttpResponse response) =>
+        response.Headers.ContentSecurityPolicy =
+            response.Headers.ContentSecurityPolicy.ToString().Replace("form-action ", "form-action bindery: ", StringComparison.Ordinal);
+
+    /// <summary>
     /// The policy applied to a sandboxed plugin's own document, replacing the host page's
     /// for that response only.
     /// </summary>

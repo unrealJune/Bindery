@@ -14,13 +14,14 @@ public sealed record IssuedToken(FeedTokenEntity Entity, string Secret);
 /// Ereader apps cannot complete an OAuth redirect, so OPDS needs a credential a device can
 /// hold. These are it: issued per device from the UI, stored hashed, shown once, and
 /// revocable individually so losing a tablet costs one token rather than a password change.
-/// They grant the catalog and nothing else — never the web UI.
+/// They grant the catalog and nothing else — never the web UI. One obtained by signing in on
+/// the device (<see cref="DeviceSignIn"/>) may also add books to its owner's shelf.
 /// </remarks>
 public sealed class FeedTokenService(BinderyDbContext db, ILogger<FeedTokenService> logger)
 {
     private const int TokenBytes = 32;
 
-    public async Task<IssuedToken> IssueAsync(string name, string subject, CancellationToken cancellationToken)
+    public async Task<IssuedToken> IssueAsync(string name, string subject, CancellationToken cancellationToken, bool canAddBooks = false)
     {
         var secret = Base64Url(RandomNumberGenerator.GetBytes(TokenBytes));
 
@@ -29,7 +30,8 @@ public sealed class FeedTokenService(BinderyDbContext db, ILogger<FeedTokenServi
             Name = string.IsNullOrWhiteSpace(name) ? "Unnamed device" : name.Trim(),
             TokenHash = Hash(secret),
             Prefix = secret[..8],
-            Subject = subject
+            Subject = subject,
+            CanAddBooks = canAddBooks
         };
 
         db.FeedTokens.Add(entity);

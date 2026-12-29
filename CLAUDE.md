@@ -146,7 +146,9 @@ the host (`Endpoints/ClientApiEndpoints.cs`), then the clients.
   members they do not know, so adding one is safe. Renaming or retyping one is not.
 - **It is a device's interface.** It lives under the catalog policy with OPDS, reads only
   the caller's shelf, and writes only the caller's reading position. Do not add an endpoint
-  that changes the library; that is what a session and `/api` are for.
+  that changes the library; that is what a session and `/api` are for. The one exception is
+  `POST /ingest`, for a token whose owner signed in on the device and agreed to it
+  (`Identity.CanAddBooks`). It adds; nothing under `/client` removes or edits.
 - **A file is identified by its `sha256`, a book by its `revision`.** Clients decide what
   to download from those and nothing else, so anything that changes a book's files or its
   record must change them (`ClientShelf`).

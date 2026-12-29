@@ -1,6 +1,6 @@
 # Bindery Client API
 
-**Version 1.2 — normative.** Machine-readable form: [`client-api.openapi.yaml`](client-api.openapi.yaml).
+**Version 1.3 — normative.** Machine-readable form: [`client-api.openapi.yaml`](client-api.openapi.yaml).
 Change this document before changing code, the same as the plugin protocol.
 
 This is the contract between a Bindery server and a *native reading app*: something that
@@ -53,6 +53,11 @@ reading positions and highlights. It cannot change the library, start downloads,
 is the same one OPDS has, on purpose: a credential a phone holds should cost one
 revocation to lose.
 
+There is one exception, and a person has to grant it: a token obtained by **signing in**
+(§2.2) can also **add books** (§7). It still cannot remove or edit one, act on another
+person's shelf, or see settings. A token issued under *Readers* never can, and neither can
+one issued before this existed.
+
 ### 2.1 Pairing
 
 A client needs two values: the server's base URL and a token. They can be typed, or
@@ -66,23 +71,64 @@ A client registers the `bindery` scheme, and on receiving such a link must show 
 address and ask the person before trusting it. The first request after pairing is
 `GET /client/v1/`.
 
+### 2.2 Signing in
+
+A client that can open a web browser does not need the person to carry a token to it. This
+is OAuth's authorization-code flow with PKCE, with Bindery as the authorization server:
+the person signs in to Bindery however that server is set up, and the client never sees
+their identity provider or needs to be registered with it. These two paths are relative to
+the server URL, not to `/client/v1`.
+
+1. The client makes a random `verifier` (43–128 characters of `A–Z a–z 0–9 - _`) and a random
+   `state`, keeps both, and opens this page **in the person's browser**, not in a web view:
+
+   ```
+   {server}/connect?name=Pixel%209&challenge=<BASE64URL(SHA256(verifier))>&state=<state>
+   ```
+
+2. The person signs in if they are not already, sees the device's name and what it will be
+   able to do, and chooses to connect it. The browser is sent to
+
+   ```
+   bindery://signin?code=<code>&state=<state>
+   ```
+
+   The return address is fixed; it is not a parameter. A client must ignore a link whose
+   `state` is not the one it is waiting for.
+
+3. The client exchanges the code, which works once and for two minutes:
+
+   ```
+   POST {server}/connect/token
+   { "code": "<code>", "verifier": "<verifier>" }
+   ```
+
+   `200` with `{"token": "<token>"}`, a device token like any other: listed and revocable
+   under *Readers*. `400` `invalid_code` for a code that is unknown, used, expired, or not this
+   verifier's; start again.
+
+A server older than 1.3 has no `/connect`, and pairing with a token (§2.1) always works.
+
 ## 3. Resources
 
 ### 3.1 `GET /` — the server and the session
 
 ```jsonc
 {
-  "api":     { "version": "1.2" },
+  "api":     { "version": "1.3" },
   "server":  { "name": "Bindery", "version": "0.9.0" },
   "account": { "displayName": "Sam" },          // null when the server has no name for them
-  "device":  { "id": "6f1d…", "name": "Pixel" }, // the token making the request
-  "capabilities": ["progress", "highlights"],
+  "device":  { "id": "6f1d…", "name": "Pixel", "canAddBooks": true }, // the token making the request
+  "capabilities": ["progress", "highlights", "ingest"],
   "telemetry": { "otlp": "https://otlp.example.com" }  // absent unless the operator set one
 }
 ```
 
 `capabilities` names optional parts of this contract the server implements. A client must
 not call an optional endpoint whose capability is absent.
+
+`device.canAddBooks` says whether *this token* may use `ingest` (§7). When the capability is
+there and this is `false` or absent, the way to get it is to sign in (§2.2).
 
 `telemetry.otlp`, when present, is the base URL of an OpenTelemetry collector (OTLP over
 HTTP: `/v1/logs`, `/v1/metrics`, `/v1/traces`) that the server's operator invites clients
@@ -420,8 +466,32 @@ This is the loop the contract is designed around. It is guidance, not a requirem
 Reading must never wait on any of this. Everything a client needs to open a book is the
 file it already has.
 
-## 7. Changes
+## 7. Adding books (capability `ingest`)
+
+### 7.1 `POST /ingest`
+
+Asks the server to fetch a web address and put the book on the caller's shelf. It is what a
+share sheet calls.
+
+```jsonc
+{ "url": "https://example.com/story/1" }
+```
+
+| Status | `error` | Meaning |
+|---|---|---|
+| `202` | | Accepted. The body is `{"id": "<uuid>"}`, naming the download. The same address sent again while it is still being fetched is the same download. |
+| `400` | `not_accepted` | Not a web address, or nothing installed can fetch it. `message` says which. |
+| `403` | `not_allowed` | This token may not add books. Offer to sign in (§2.2). **Not** a reason to stop syncing: the token is still good for everything else. |
+
+`202` means accepted, not finished: a long serial takes minutes, and a fetch can still fail.
+The book arrives the way every book does, through §6.
+
+A proxy that admits only the paths and methods a client used before 1.3 must also let
+through this `POST` and the two `/connect` paths.
+
+## 8. Changes
 
 - **1.0** — first version.
 - **1.1** — the position handoff link (§4.6), and `telemetry` on the session (§3.1).
 - **1.2** — highlights and notes (§5).
+- **1.3** — signing in (§2.2), and adding books (§7) for a device that did.

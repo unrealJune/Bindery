@@ -1,0 +1,28 @@
+@page "/connect"
+@model ConnectModel
+@{
+    ViewData["Title"] = "Connect a device";
+}
+
+<section class="gate">
+    @if (Model.IsUsable)
+    {
+        <h1>Connect @Model.DeviceName?</h1>
+        <p>It will be able to read your shelf, keep your place and highlights, and add books to your shelf.</p>
+        <p>It can't remove books or change settings. You can revoke it under Readers.</p>
+
+        <form method="post">
+            <input type="hidden" name="Name" value="@Model.DeviceName" />
+            <input type="hidden" name="Challenge" value="@Model.Challenge" />
+            <input type="hidden" name="State" value="@Model.State" />
+            <button class="button button-primary" type="submit"><span>Connect</span></button>
+        </form>
+
+        <p class="gate-note">Only continue if you just started this from the Bindery app. Otherwise, close this page.</p>
+    }
+    else
+    {
+        <h1>That link is incomplete</h1>
+        <p>Go back to the Bindery app and sign in from there.</p>
+    }
+</section>

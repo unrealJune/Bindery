@@ -128,6 +128,7 @@ builder.Services.AddHostedService(services => services.GetRequiredService<Notifi
 
 builder.Services.AddBinderyAuth(options);
 builder.Services.AddScoped<FeedTokenService>();
+builder.Services.AddSingleton<DeviceSignIn>();
 builder.Services.AddSingleton<FragmentSanitizer>();
 builder.Services.AddScoped<PluginUiProxy>();
 builder.Services.AddSingleton<SourceLabels>();

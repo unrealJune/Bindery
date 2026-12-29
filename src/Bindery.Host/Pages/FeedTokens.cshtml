@@ -7,7 +7,7 @@
 <header class="page-heading">
     <div>
         <h1>Reader credentials</h1>
-        <p>Ereaders cannot sign in, so each device gets its own read-only token.</p>
+        <p>Ereaders cannot sign in, so each device gets its own read-only token. The Bindery app can: a device signed in there is listed here too.</p>
     </div>
     <span class="folio">@Model.Tokens.Count(token => token.RevokedAt is null).ToString("00") active</span>
 </header>
@@ -62,7 +62,7 @@
                 <div class="token-row" data-state="@(token.RevokedAt is null ? "active" : "revoked")">
                     <div>
                         <strong>@token.Name</strong>
-                        <small>@token.Prefix… · issued @token.CreatedAt.ToLocalTime().ToString("yyyy.MM.dd")</small>
+                        <small>@token.Prefix… · issued @token.CreatedAt.ToLocalTime().ToString("yyyy.MM.dd")@(token.CanAddBooks ? " · can add books" : "")</small>
                     </div>
                     <span>@(token.LastUsedAt is null ? "never used" : $"last used {token.LastUsedAt.Value.ToLocalTime():yyyy.MM.dd HH:mm}")</span>
                     @if (token.RevokedAt is null)

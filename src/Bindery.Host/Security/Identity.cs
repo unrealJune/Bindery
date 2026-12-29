@@ -33,6 +33,14 @@ public static class Identity
     public static bool IsAdmin(ClaimsPrincipal user) =>
         user.HasClaim(BinderyClaims.Role, BinderyClaims.AdminRole);
 
+    /// <summary>
+    /// Whether this credential may add books to its owner's shelf: a session, or a device its
+    /// owner signed in on (docs/CLIENT-API.md §2.2). Never a token issued by hand.
+    /// </summary>
+    public static bool CanAddBooks(ClaimsPrincipal user) =>
+        user.FindFirst(BinderyClaims.CredentialKind)?.Value == BinderyClaims.SessionCredential
+        || user.HasClaim(claim => claim.Type == BinderyClaims.AddBooks);
+
     /// <summary>The wire value of <see cref="IsAdmin"/>, as sent to plugins (protocol §2.3).</summary>
     public static string RoleOf(ClaimsPrincipal user) =>
         IsAdmin(user) ? BinderyClaims.AdminRole : BinderyClaims.MemberRole;
