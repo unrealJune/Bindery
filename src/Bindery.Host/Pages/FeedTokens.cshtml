@@ -7,7 +7,7 @@
 <header class="page-heading">
     <div>
         <h1>Reader credentials</h1>
-        <p>Ereaders cannot sign in, so each device gets its own read-only token.</p>
+        <p>Ereaders cannot sign in, so each device gets its own read-only token. The Android app signs in by itself, and is listed here once it has.</p>
     </div>
     <span class="folio">@Model.Tokens.Count(token => token.RevokedAt is null).ToString("00") active</span>
 </header>
@@ -25,7 +25,7 @@
             (any username), or as a bearer token.
         </p>
         <p class="token-usage">
-            On a phone with the Bindery app installed,
+            On an iPhone, iPad or Mac with the Bindery app installed,
             <a href="@Model.PairingLink">open this token in the app</a> to pair it in one step.
         </p>
     </div>
@@ -62,7 +62,7 @@
                 <div class="token-row" data-state="@(token.RevokedAt is null ? "active" : "revoked")">
                     <div>
                         <strong>@token.Name</strong>
-                        <small>@token.Prefix… · issued @token.CreatedAt.ToLocalTime().ToString("yyyy.MM.dd")</small>
+                        <small>@token.Prefix… · issued @token.CreatedAt.ToLocalTime().ToString("yyyy.MM.dd")@(token.CanAddBooks ? " · can add books" : "")</small>
                     </div>
                     <span>@(token.LastUsedAt is null ? "never used" : $"last used {token.LastUsedAt.Value.ToLocalTime():yyyy.MM.dd HH:mm}")</span>
                     @if (token.RevokedAt is null)

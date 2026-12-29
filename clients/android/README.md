@@ -10,8 +10,11 @@ the web interface — so the same contract can carry a client on any other platf
 
 ## What it does
 
-- **Pairs with one server** by address and device token, typed or from the
-  `bindery://pair` link the *Readers* page shows after issuing a token.
+- **Signs in to one server** in your browser, the way you do on the web (CLIENT-API.md §2.2).
+  Each device gets its own token, listed and revocable under *Readers*. A phone paired with
+  a token before the app could sign in keeps syncing, but can't add books until it does.
+- **Takes shared links.** *Add to Bindery* in any app's share sheet sends a link to the server
+  to fetch.
 - **Syncs the shelf.** One cheap conditional request says whether anything changed; if it
   did, the app walks the shelf, downloads files whose hash differs, verifies them, and swaps
   them in atomically. Books that left the shelf leave the device.
@@ -51,7 +54,7 @@ point the emulator at the host loopback:
 
 ```bash
 Bindery__Auth__Mode=None dotnet run --project src/Bindery.Host --urls http://0.0.0.0:8080
-# in the app: server http://10.0.2.2:8080, any token
+# in the app: sign in to http://10.0.2.2:8080
 ```
 
 ## How it is put together
@@ -59,6 +62,8 @@ Bindery__Auth__Mode=None dotnet run --project src/Bindery.Host --urls http://0.0
 ```
 app/src/main/java/app/bindery/
   data/Api.kt          The wire types and HTTP client — a transcription of CLIENT-API.md
+  data/SignIn.kt       Signing in through the browser, and finding the link in shared text
+  ShareActivity.kt     The share sheet's *Add to Bindery*
   data/Db.kt           Room: a book row (server's record + what this device knows), a position row
   data/Prefs.kt        Pairing, sync settings, reader settings; where files live
   sync/SyncEngine.kt   The sync loop (CLIENT-API.md §6). One at a time, whoever asks

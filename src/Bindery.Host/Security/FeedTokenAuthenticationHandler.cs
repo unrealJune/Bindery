@@ -58,6 +58,11 @@ public sealed class FeedTokenAuthenticationHandler(
             ],
             SchemeName);
 
+        if (token.CanAddBooks)
+        {
+            identity.AddClaim(new Claim(BinderyClaims.AddBooks, "true"));
+        }
+
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName));
     }
 
@@ -121,6 +126,9 @@ public static class BinderyClaims
     public const string FeedTokenCredential = "feed-token";
 
     public const string SessionCredential = "session";
+
+    /// <summary>Present on a feed token whose owner let that device add books.</summary>
+    public const string AddBooks = "bindery:add-books";
 
     /// <summary>
     /// What a person may do here: <see cref="AdminRole"/> or <see cref="MemberRole"/>.

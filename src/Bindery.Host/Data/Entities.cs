@@ -413,6 +413,12 @@ public class FeedTokenEntity
     [MaxLength(200)]
     public string Subject { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Whether this device may add books. Only ever true for one whose owner signed in on it
+    /// and agreed (docs/CLIENT-API.md §2.2); a token issued by hand is read-only.
+    /// </summary>
+    public bool CanAddBooks { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public DateTimeOffset? LastUsedAt { get; set; }

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Bindery.Host.Catalog;
 using Bindery.Host.Configuration;
 using Bindery.Host.Data;
+using Bindery.Host.Downloads;
 using Bindery.Host.Library;
 using Bindery.Host.Opds;
 using Bindery.Host.Security;
@@ -20,7 +21,8 @@ namespace Bindery.Host.Endpoints;
 /// <remarks>
 /// Under the catalog policy, like OPDS, and for the same reason: the credential is one a
 /// device holds. Everything here reads the caller's own shelf or writes the caller's own
-/// reading positions and highlights; nothing changes the library.
+/// reading positions and highlights. One thing changes the library, <c>POST /ingest</c>, and
+/// only for a device whose owner signed in on it and agreed to that.
 /// </remarks>
 public static class ClientApiEndpoints
 {
@@ -28,7 +30,7 @@ public static class ClientApiEndpoints
 
     public const string V1 = Prefix + "/v1";
 
-    public const string ApiVersion = "1.2";
+    public const string ApiVersion = "1.3";
 
     private const int MaxHrefLength = 400;
 
@@ -48,8 +50,8 @@ public static class ClientApiEndpoints
                 new ApiInfo(ApiVersion),
                 new ServerInfo(options.Value.CatalogTitle, ThisAssembly.Version),
                 new AccountInfo(person?.DisplayName),
-                new DeviceInfo(ReadProgressService.TokenIdOf(user), isToken ? user.Identity?.Name : null),
-                ["progress", "highlights"],
+                new SessionDeviceInfo(ReadProgressService.TokenIdOf(user), isToken ? user.Identity?.Name : null, Identity.CanAddBooks(user)),
+                ["progress", "highlights", "ingest"],
                 TelemetryInfo.From(options.Value.ClientTelemetryOtlp)));
         });
 
@@ -144,6 +146,57 @@ public static class ClientApiEndpoints
 
         api.MapHighlights();
 
+        // ------------------------------------------------------------ adding books (§7)
+
+        api.MapPost("/ingest", async (
+            [FromBody] IngestRequest? body,
+            ClaimsPrincipal user,
+            BinderyDbContext db,
+            DownloadService downloads,
+            CancellationToken ct) =>
+        {
+            if (!Identity.CanAddBooks(user))
+            {
+                return Results.Json(
+                    new ErrorView("not_allowed", "This device can't add books. Sign in on it to let it."),
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            // A token's own name is the device's; the download belongs to the person.
+            var owner = Identity.SubjectOf(user);
+            var person = await db.Users.AsNoTracking().FirstOrDefaultAsync(row => row.Subject == owner, ct);
+            var result = await downloads.EnqueueAsync(
+                body?.Url ?? string.Empty, person?.DisplayName ?? user.Identity?.Name, null, ct, owner);
+
+            return result.Accepted
+                ? Results.Json(new IngestView(result.Job!.Id), statusCode: StatusCodes.Status202Accepted)
+                : Results.BadRequest(new ErrorView("not_accepted", result.Problem!));
+        });
+
+        // ------------------------------------------------------------ signing in (§2.2)
+
+        // Anonymous because its whole purpose is to hand out the credential; the code and the
+        // verifier are what it checks. Outside /client: the page before it needs a session.
+        builder.MapPost("/connect/token", async (
+            [FromBody] TokenRequest? body,
+            HttpContext context,
+            DeviceSignIn signIn,
+            FeedTokenService tokens,
+            CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+
+            if (signIn.Redeem(body?.Code, body?.Verifier) is not { } grant)
+            {
+                return Results.BadRequest(new ErrorView("invalid_code", "That sign-in has expired or was already used. Start again."));
+            }
+
+            var issued = await tokens.IssueAsync(grant.DeviceName, grant.Subject, ct, canAddBooks: true);
+            return Results.Ok(new TokenView(issued.Secret));
+        })
+        .AllowAnonymous()
+        .WithTags("Client API");
+
         return builder;
     }
 
@@ -167,7 +220,7 @@ public sealed record SessionView(
     ApiInfo Api,
     ServerInfo Server,
     AccountInfo Account,
-    DeviceInfo Device,
+    SessionDeviceInfo Device,
     IReadOnlyList<string> Capabilities,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     TelemetryInfo? Telemetry);
@@ -189,6 +242,17 @@ public sealed record ServerInfo(string Name, string Version);
 public sealed record AccountInfo(string? DisplayName);
 
 public sealed record DeviceInfo(Guid Id, string? Name);
+
+/// <summary>The token making the request, and what it may do.</summary>
+public sealed record SessionDeviceInfo(Guid Id, string? Name, bool CanAddBooks);
+
+public sealed record IngestRequest(string? Url);
+
+public sealed record IngestView(Guid Id);
+
+public sealed record TokenRequest(string? Code, string? Verifier);
+
+public sealed record TokenView(string Token);
 
 public sealed record LibraryView(string Revision, int BookCount);
 

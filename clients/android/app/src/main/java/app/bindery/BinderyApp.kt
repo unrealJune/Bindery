@@ -27,7 +27,8 @@ class AppGraph(app: Application) {
     val sync = SyncEngine(app, prefs, db, files)
 }
 
-class BinderyApp : Application() {
+/** Open only so a test can start WorkManager, which Android does before this in real life. */
+open class BinderyApp : Application() {
     lateinit var graph: AppGraph
         private set
 

@@ -26,6 +26,8 @@ data class Pairing(
     val deviceName: String?,
     /** The server refused the token; reading still works, syncing waits for a new pairing. */
     val rejected: Boolean,
+    /** This device signed in, so it may add books as well as read them (docs/CLIENT-API.md §7). */
+    val canAddBooks: Boolean = false,
 )
 
 data class SyncSettings(
@@ -84,7 +86,7 @@ class Prefs(private val context: Context) {
         val url = p[SERVER]
         val token = p[TOKEN]
         if (url.isNullOrEmpty() || token.isNullOrEmpty()) null
-        else Pairing(url, token, p[SERVER_NAME] ?: "Bindery", p[ACCOUNT], p[DEVICE], p[REJECTED] ?: false)
+        else Pairing(url, token, p[SERVER_NAME] ?: "Bindery", p[ACCOUNT], p[DEVICE], p[REJECTED] ?: false, p[CAN_ADD] ?: false)
     }.distinctUntilChanged()
 
     val sync: Flow<SyncSettings> = context.store.data.map { p ->
@@ -128,6 +130,21 @@ class Prefs(private val context: Context) {
     suspend fun highlightCursor(): String? = context.store.data.first()[HIGHLIGHTS]
     suspend fun setHighlightCursor(cursor: String) = context.store.edit { it[HIGHLIGHTS] = cursor }
 
+    /** The sign-in the browser is off doing. Stored: the app may not survive the trip. */
+    suspend fun signInNow(): SignIn? = context.store.data.first().let { p ->
+        SignIn(p[SIGNIN_SERVER] ?: return null, p[SIGNIN_VERIFIER] ?: return null, p[SIGNIN_STATE] ?: return null)
+    }
+
+    suspend fun setSignIn(signIn: SignIn?) = context.store.edit {
+        if (signIn == null) {
+            listOf(SIGNIN_SERVER, SIGNIN_VERIFIER, SIGNIN_STATE).forEach { key -> it.remove(key) }
+        } else {
+            it[SIGNIN_SERVER] = signIn.server
+            it[SIGNIN_VERIFIER] = signIn.verifier
+            it[SIGNIN_STATE] = signIn.state
+        }
+    }
+
     suspend fun pair(url: String, token: String, session: SessionDto) = context.store.edit {
         it[SERVER] = url
         it[TOKEN] = token
@@ -135,6 +152,7 @@ class Prefs(private val context: Context) {
         session.account.displayName?.let { name -> it[ACCOUNT] = name } ?: it.remove(ACCOUNT)
         session.device.name?.let { name -> it[DEVICE] = name } ?: it.remove(DEVICE)
         it[REJECTED] = false
+        it[CAN_ADD] = session.device.canAddBooks
         it.remove(REVISION)
         it.remove(HIGHLIGHTS)
         it.remove(LAST_SYNC)
@@ -143,6 +161,7 @@ class Prefs(private val context: Context) {
     suspend fun unpair() = context.store.edit {
         listOf(SERVER, TOKEN, SERVER_NAME, ACCOUNT, DEVICE, REVISION, HIGHLIGHTS).forEach { key -> it.remove(key) }
         it.remove(REJECTED)
+        it.remove(CAN_ADD)
         it.remove(LAST_SYNC)
     }
 
@@ -187,6 +206,10 @@ class Prefs(private val context: Context) {
         val ACCOUNT = stringPreferencesKey("account")
         val DEVICE = stringPreferencesKey("device")
         val REJECTED = booleanPreferencesKey("rejected")
+        val CAN_ADD = booleanPreferencesKey("can_add_books")
+        val SIGNIN_SERVER = stringPreferencesKey("signin_server")
+        val SIGNIN_VERIFIER = stringPreferencesKey("signin_verifier")
+        val SIGNIN_STATE = stringPreferencesKey("signin_state")
         val REVISION = stringPreferencesKey("library_revision")
         val HIGHLIGHTS = stringPreferencesKey("highlight_cursor")
         val LAST_SYNC = longPreferencesKey("last_sync")

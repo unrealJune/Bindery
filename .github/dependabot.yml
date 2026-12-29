@@ -132,6 +132,25 @@ updates:
           - patch
 
   - package-ecosystem: pip
+    directory: /plugins/readwise
+    schedule:
+      interval: weekly
+      day: monday
+    labels:
+      - dependencies
+      - plugin/readwise
+    commit-message:
+      prefix: 'plugin(readwise)'
+    groups:
+      plugin-server:
+        patterns:
+          - fastapi
+          - uvicorn*
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: pip
     directory: /plugins/annas-archive
     schedule:
       interval: weekly
@@ -204,6 +223,17 @@ updates:
       - plugin/wpserial
     commit-message:
       prefix: 'plugin(wpserial)'
+
+  - package-ecosystem: docker
+    directory: /plugins/readwise
+    schedule:
+      interval: weekly
+      day: monday
+    labels:
+      - dependencies
+      - plugin/readwise
+    commit-message:
+      prefix: 'plugin(readwise)'
 
   - package-ecosystem: docker
     directory: /plugins/annas-archive

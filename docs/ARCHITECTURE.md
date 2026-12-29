@@ -142,6 +142,11 @@ Authentication has two doors. The UI uses OIDC and a session cookie. Ereaders ca
 redirect flow, so feed endpoints also accept a long-lived feed token; tokens are stored
 hashed and compared in constant time.
 
+The Android app uses the first door to get a key to the second: it opens `/connect` in the
+browser, the person signs in with OIDC and approves the device, and the app trades a one-time
+code for a token (`Security/DeviceSignIn.cs`, `docs/CLIENT-API.md` §2.2). The app never sees
+the identity provider. Such a token may also add books; one issued by hand may not.
+
 ## People and shelves
 
 Files are shared; views are not. One book directory holds each work once, and a *shelf*

@@ -31,7 +31,12 @@ data class SessionDto(
 @Serializable data class ApiDto(val version: String)
 @Serializable data class ServerDto(val name: String, val version: String)
 @Serializable data class AccountDto(val displayName: String? = null)
-@Serializable data class DeviceDto(val id: String, val name: String? = null)
+@Serializable data class DeviceDto(val id: String, val name: String? = null, val canAddBooks: Boolean = false)
+
+@Serializable data class ErrorDto(val error: String = "", val message: String = "")
+@Serializable data class IngestDto(val url: String)
+@Serializable data class CodeDto(val code: String, val verifier: String)
+@Serializable data class TokenDto(val token: String)
 
 @Serializable data class LibraryDto(val revision: String, val bookCount: Int)
 
@@ -140,6 +145,12 @@ data class HighlightWriteDto(
 /** The token was refused: stop syncing, keep reading, ask to be paired again. */
 class UnauthorizedException : IOException("The server no longer accepts this device's token.")
 
+/** The token is good, but not for this: adding books needs signing in (§7). Nothing else changes. */
+class NotAllowedException : IOException("This device can't add books yet.")
+
+/** The server understood and said no; the message is its own, for the person. */
+class RefusedException(message: String) : IOException(message)
+
 class ApiException(val status: Int, message: String) : IOException(message)
 
 sealed interface LibraryCheck {
@@ -198,6 +209,19 @@ class BinderyApi(serverUrl: String, private val token: String, private val http:
         }
     }
 
+    /** Asks the server to fetch [url] onto the shelf. Returning means accepted, not finished. */
+    suspend fun ingest(url: String): Unit = io {
+        val body = json.encodeToString(IngestDto.serializer(), IngestDto(url)).toRequestBody(JSON)
+        http.newCall(request("/client/v1/ingest").post(body).build()).execute().use { response ->
+            // Not `checked`: a 403 here is about adding books, not about the pairing.
+            when (response.code) {
+                400 -> throw RefusedException(response.errorMessage() ?: "The server couldn't use that link.")
+                403 -> throw NotAllowedException()
+                else -> response.checked()
+            }
+        }
+    }
+
     /**
      * Streams [href] into [target], returning the lowercase hex SHA-256 of what was written.
      * The caller verifies it and moves the file into place; this never touches the real copy.
@@ -236,6 +260,9 @@ class BinderyApi(serverUrl: String, private val token: String, private val http:
         return Request.Builder().url(url).header("Authorization", "Bearer $token").header("Accept", "application/json, */*")
     }
 
+    private fun Response.errorMessage(): String? =
+        runCatching { json.decodeFromString<ErrorDto>(body.string()).message }.getOrNull()?.takeIf { it.isNotBlank() }
+
     private fun Response.checked(): Response = when {
         isSuccessful -> this
         code == 401 || code == 403 -> throw UnauthorizedException()
@@ -259,6 +286,18 @@ class BinderyApi(serverUrl: String, private val token: String, private val http:
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .build()
+        }
+
+        /** Trades the code the browser brought back for this device's token (§2.2). */
+        suspend fun redeem(signIn: SignIn, code: String, http: OkHttpClient = defaultClient): String = withContext(Dispatchers.IO) {
+            val body = json.encodeToString(CodeDto.serializer(), CodeDto(code, signIn.verifier)).toRequestBody(JSON)
+            http.newCall(Request.Builder().url("${signIn.server}/connect/token").post(body).build()).execute().use { response ->
+                when {
+                    response.isSuccessful -> json.decodeFromString<TokenDto>(response.body.string()).token
+                    response.code == 400 -> throw RefusedException("That sign-in expired. Try again.")
+                    else -> throw ApiException(response.code, "The server answered ${response.code}.")
+                }
+            }
         }
 
         /** What a person types becomes a base URL: a scheme if they left it off, no trailing slash. */

@@ -270,12 +270,12 @@ fun LibraryContent(
                 val wide: (androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope) -> GridItemSpan = { GridItemSpan(it.maxLineSpan) }
 
                 val notice = when {
-                    pairing?.rejected == true -> "This device is no longer paired, so nothing new will arrive. Your downloaded books still open."
+                    pairing?.rejected == true -> "This device is no longer signed in, so nothing new will arrive. Your downloaded books still open."
                     else -> sync.error
                 }
                 if (notice != null) {
                     item(key = "notice", span = wide) {
-                        Notice(notice, if (pairing?.rejected == true) "Pair again" else "Try again") {
+                        Notice(notice, if (pairing?.rejected == true) "Sign in" else "Try again") {
                             if (pairing?.rejected == true) onPair() else onRefresh()
                         }
                     }

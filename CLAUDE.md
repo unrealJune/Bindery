@@ -42,6 +42,7 @@ plugins/fanficfare/         Reference plugin: FastAPI service + Dockerfile
 plugins/hedgerow/           Discord advance-copy supplement (§3.9; sandboxed UI, notify)
 plugins/bibliocommons/      Library circulation (protocol §3.8): SPL, KCLS, any BiblioCommons
 plugins/wpserial/           WordPress-hosted web serials: TOC + Next-link crawl, stdlib-only
+plugins/readwise/           Articles shared from Readwise Reader; stdlib-only, no account needed
 plugins/annas-archive/      Opt-in archive search and member downloads; per-person key
 docs/CIRCULATION.md         Hold/loan lifecycle and the notification subsystem
 deploy/helm/bindery/        Helm chart — also the plugin install mechanism
@@ -106,6 +107,13 @@ cd plugins/wpserial && python -m unittest discover -s tests -t .
 Its heuristics are theme-agnostic on purpose. Fix a site by improving what WordPress-generic
 signal is read (`app/site.py`), not by adding a branch for that site's host name.
 
+The Readwise shared-link plugin is stdlib-only as well, tested on synthetic pages. It is not the
+host's Readwise highlight sync (below), and shares nothing with it:
+
+```bash
+cd plugins/readwise && python -m unittest discover -s tests -t .
+```
+
 ## Conventions
 
 - File-scoped namespaces, nullable enabled, `TreatWarningsAsErrors` off but keep it clean.
@@ -138,7 +146,9 @@ the host (`Endpoints/ClientApiEndpoints.cs`), then the clients.
   members they do not know, so adding one is safe. Renaming or retyping one is not.
 - **It is a device's interface.** It lives under the catalog policy with OPDS, reads only
   the caller's shelf, and writes only the caller's reading position. Do not add an endpoint
-  that changes the library; that is what a session and `/api` are for.
+  that changes the library; that is what a session and `/api` are for. The one exception is
+  `POST /ingest`, for a token whose owner signed in on the device and agreed to it
+  (`Identity.CanAddBooks`). It adds; nothing under `/client` removes or edits.
 - **A file is identified by its `sha256`, a book by its `revision`.** Clients decide what
   to download from those and nothing else, so anything that changes a book's files or its
   record must change them (`ClientShelf`).
