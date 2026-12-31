@@ -107,12 +107,15 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
         return "\(web.layoutSignature)|\(Int(size.width))x\(Int(size.height))"
     }
 
+    /// What the photographs of a chapter's pages are of: which chapter, laid out how.
+    private func photosKey(_ place: Place) -> String { "\(place.spineIndex)|\(place.pages)|\(layoutKey)" }
+
     /// The reader is somewhere new, or the page was laid out again: photograph it and its
     /// neighbours, if they are not photographed already.
     func placeChanged() {
         guard enabled, let reader, !turning else { return }
         let place = reader.place
-        let key = "\(place.spineIndex)|\(place.pages)|\(layoutKey)"
+        let key = photosKey(place)
         if key != photosOf {
             photos = [:]
             photosOf = key
@@ -225,26 +228,37 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
 
     // ------------------------------------------------------------------ the next chapter over
 
-    /// The near page of the chapters either side, by chapter, and what they were drawn with.
-    private var beyond: [Int: (key: String, photo: UIImage)] = [:]
+    /// The near page of a chapter either side: the first of the next one (+1), or the last of
+    /// the previous one (-1). A chapter read through is first the one and then the other, so
+    /// which chapter it is does not say which of its pages is meant.
+    private struct Edge: Hashable {
+        let chapter: Int
+        let crossing: Int
+        /// Where in the chapter a turn across lands.
+        var progression: Double { crossing < 0 ? 1 : 0 }
+    }
+
+    /// Photographs of those pages, and what they were drawn with.
+    private var beyond: [Edge: (key: String, photo: UIImage)] = [:]
     private var scout: ReaderWeb?
     private var scouting = false
 
     private func beyondKey(_ chapter: Int) -> String { "\(layoutKey)|\(web.marksKey(chapter))" }
 
-    private func photoBeyond(_ chapter: Int) -> UIImage? {
-        beyond[chapter].flatMap { $0.key == beyondKey(chapter) ? $0.photo : nil }
+    private func photoBeyond(_ edge: Edge) -> UIImage? {
+        beyond[edge].flatMap { $0.key == beyondKey(edge.chapter) ? $0.photo : nil }
     }
 
     /// Near the end (or the start) of a chapter, photographs the page across it.
     private func sendScout() {
         guard enabled, !scouting, let reader, reader.chapterShown, let epub = reader.epub else { return }
         let place = reader.place
-        beyond = beyond.filter { abs($0.key - place.spineIndex) <= 1 }
-        var wanted: [(chapter: Int, progression: Double)] = []
-        if place.page >= place.pages - 2 { wanted.append((place.spineIndex + 1, 0)) }
-        if place.page <= 1 { wanted.append((place.spineIndex - 1, 1)) }
-        guard let next = wanted.first(where: { epub.spine.indices.contains($0.chapter) && photoBeyond($0.chapter) == nil }) else { return }
+        // Across either end of this chapter, and its own ends, for when it is turned back into.
+        beyond = beyond.filter { $0.key.chapter == place.spineIndex || $0.key.chapter == place.spineIndex + $0.key.crossing }
+        var wanted: [Edge] = []
+        if place.page >= place.pages - 2 { wanted.append(Edge(chapter: place.spineIndex + 1, crossing: 1)) }
+        if place.page <= 1 { wanted.append(Edge(chapter: place.spineIndex - 1, crossing: -1)) }
+        guard let next = wanted.first(where: { epub.spine.indices.contains($0.chapter) && photoBeyond($0) == nil }) else { return }
 
         scouting = true
         let key = beyondKey(next.chapter)
@@ -256,9 +270,9 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
             guard let self else { return }
             scouting = false
             guard let photo else { return }
-            beyond[next.chapter] = (key, photo)
-            for sheet in sheets.allObjects where sheet.chapter == next.chapter && sheet.crossing != nil && sheet !== current {
-                sheet.photo = photoBeyond(next.chapter)
+            beyond[next] = (key, photo)
+            for sheet in sheets.allObjects where sheet.chapter == next.chapter && sheet.crossing == next.crossing {
+                sheet.photo = photoBeyond(next)
             }
             sendScout()
         }
@@ -305,7 +319,7 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
             made.photo = photos[page]
         } else if from.chapter == reader.place.spineIndex, epub.spine.indices.contains(from.chapter + offset) {
             made = Sheet(page: 0, chapter: from.chapter + offset, crossing: offset)
-            made.photo = photoBeyond(made.chapter)
+            made.photo = photoBeyond(Edge(chapter: made.chapter, crossing: offset))
         } else {
             return nil
         }
@@ -346,9 +360,16 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
             uncover()
             return
         }
-        let moved = sheet !== current
+        let left = current
         current = sheet
-        if moved, let crossing = sheet.crossing {
+        if sheet !== left, let crossing = sheet.crossing {
+            // A page of the open chapter from here on, photographed like any other.
+            sheet.crossing = nil
+            // The page just left is the one across this boundary now. Turning straight back
+            // finds it ready, sooner than the scout could photograph it.
+            if photosOf == photosKey(reader.place), let photo = photos[left.page] {
+                beyond[Edge(chapter: left.chapter, crossing: -crossing)] = (beyondKey(left.chapter), photo)
+            }
             // The paper stays over the page, showing the chapter's photograph, while the
             // chapter itself opens under it; `placeChanged` takes it away.
             reader.paperShown = sheet.photo != nil && enabled
@@ -400,8 +421,9 @@ final class PageCurl: NSObject, UIPageViewControllerDataSource, UIPageViewContro
     final class Sheet: UIViewController {
         var page: Int
         var chapter: Int
-        /// Set on a sheet that is the edge of the next (+1) or previous (-1) chapter.
-        let crossing: Int?
+        /// Set on a sheet that is the edge of the next (+1) or previous (-1) chapter, until
+        /// the reader lands on it and that chapter opens.
+        fileprivate(set) var crossing: Int?
         var photo: UIImage? {
             didSet {
                 image.image = photo
