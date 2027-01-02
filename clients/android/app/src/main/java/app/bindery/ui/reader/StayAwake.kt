@@ -31,8 +31,13 @@ internal fun StayAwake(view: View, wanted: Boolean, reading: Any?) {
         }
         owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             view.keepScreenOn = true
-            delay(PATIENCE)
-            view.keepScreenOn = false
+            try {
+                delay(PATIENCE)
+            } finally {
+                // Leaving the app too: a view that goes to the background still holding can
+                // let go later and not be heard, and the screen then stays on for good.
+                view.keepScreenOn = false
+            }
         }
     }
     DisposableEffect(view) { onDispose { view.keepScreenOn = false } }

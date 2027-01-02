@@ -2,11 +2,16 @@ package app.bindery
 
 import android.app.Application
 import android.view.View
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import app.bindery.ui.reader.PATIENCE
 import app.bindery.ui.reader.StayAwake
@@ -27,13 +32,18 @@ class StayAwakeTest {
     @get:Rule val compose = createComposeRule()
 
     private val view = View(ApplicationProvider.getApplicationContext())
+    private val app = object : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
+    }
     private var page by mutableIntStateOf(0)
     private var wanted by mutableStateOf(true)
     private var open by mutableStateOf(true)
 
     private fun start() {
         compose.mainClock.autoAdvance = false
-        compose.setContent { if (open) StayAwake(view, wanted, page) }
+        compose.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides app) { if (open) StayAwake(view, wanted, page) }
+        }
         pass(1.seconds)
     }
 
@@ -79,6 +89,19 @@ class StayAwakeTest {
         assertTrue(view.keepScreenOn)
         open = false
         pass(1.seconds)
+        assertFalse(view.keepScreenOn)
+    }
+
+    /** Left holding, the window went on holding after the view had let go. */
+    @Test fun `lets go when the app is left, and takes hold on coming back`() {
+        start()
+        app.lifecycle.currentState = Lifecycle.State.CREATED
+        pass(1.seconds)
+        assertFalse(view.keepScreenOn)
+        app.lifecycle.currentState = Lifecycle.State.RESUMED
+        pass(1.seconds)
+        assertTrue(view.keepScreenOn)
+        pass(PATIENCE)
         assertFalse(view.keepScreenOn)
     }
 }
