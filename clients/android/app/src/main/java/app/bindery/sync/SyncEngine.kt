@@ -413,7 +413,7 @@ class SyncEngine(
         }
     }
 
-    private fun isMetered(): Boolean =
+    fun isMetered(): Boolean =
         context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered ?: false
 }
 

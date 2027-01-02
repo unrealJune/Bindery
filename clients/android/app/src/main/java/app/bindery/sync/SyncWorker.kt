@@ -44,6 +44,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (outcome.updated.isNotEmpty() && graph.prefs.syncNow().notifyUpdates) {
             Notifications.bookUpdates(applicationContext, outcome.updated)
         }
+        if (!outcome.failed) graph.sendDiagnostics()
 
         return if (outcome.failed && runAttemptCount < 3) Result.retry() else Result.success()
     }

@@ -102,6 +102,8 @@ fun PairScreen(
         // Known to be the same person, not merely two people without a name: only the token
         // changes, and the books stay where they are.
         if (!same || old.accountName == null) graph.sync.unpair(keepHighlights = same)
+        // Noted under the old server's invitation, so not the new one's to have.
+        if (!same) graph.diagnostics.clear()
         graph.prefs.pair(address, secret, session)
         graph.scope.launch { graph.sync.sync() }
         return null

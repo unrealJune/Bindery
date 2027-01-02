@@ -7,6 +7,7 @@ with a made-up shelf, and nothing else. Standard library only.
 Pair the app with http://localhost:8099 and any token ("revoked" is refused). --slow
 trickles file downloads so the progress UI and the Dynamic Island can be seen.
 POST /grow/<n> gives the nth book a new chapter, the way a serial does.
+It is also the OpenTelemetry collector it names, and prints the diagnostics it is sent.
 """
 import argparse, hashlib, io, json, struct, time, uuid, zipfile, zlib
 from datetime import datetime, timedelta, timezone
@@ -174,7 +175,8 @@ class Handler(BaseHTTPRequestHandler):
         rest = parts[2:]
         if rest in ([], [""]):
             return self.reply(200, {"api": {"version": "1.2"}, "server": {"name": "Mock Bindery", "version": "0.0"}, "account": {"displayName": "Robin"},
-                                    "device": {"id": "this", "name": "Simulator"}, "capabilities": ["progress", "highlights"]})
+                                    "device": {"id": "this", "name": "Simulator"}, "capabilities": ["progress", "highlights"],
+                                    "telemetry": {"otlp": f"http://{self.headers.get('Host')}"}})
         if rest == ["library"]:
             revision = self.shelf.revision()
             if self.headers.get("If-None-Match") == f'"{revision}"':
@@ -223,6 +225,13 @@ class Handler(BaseHTTPRequestHandler):
         parts = self.path.strip("/").split("/")
         if parts == ["client", "v1", "highlights"]:
             return self.authorized() and self.reply(200, {"results": [self.highlight(item) for item in json.loads(body)["items"]]})
+        if parts == ["v1", "logs"]:
+            for sent in json.loads(body)["resourceLogs"]:
+                flat = lambda attributes: {a["key"]: next(iter(a["value"].values())) for a in attributes}
+                print("from", flat(sent["resource"]["attributes"]), "with credential" if self.headers.get("Authorization") else "")
+                for record in (r for scope in sent["scopeLogs"] for r in scope["logRecords"]):
+                    print("  ", record["body"]["stringValue"], flat(record["attributes"]), flush=True)
+            return self.reply(200, {})
         if len(parts) == 2 and parts[0] == "grow" and parts[1].isdigit():
             book = self.shelf.grow(int(parts[1]))
             return self.reply(200, {"title": book["title"], "chapters": book["chapters"]})

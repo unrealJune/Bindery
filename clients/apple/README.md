@@ -37,6 +37,16 @@ the [Android reader](../android/README.md) does.
   grows into a scrubber when held or slid along, clicking from step to step with the page
   following, and a back button after any jump; arrow keys, space and
   the scroll wheel on a Mac.
+- **Keeps the screen on while you read**, and lets the phone lock three minutes after the
+  last page turn, so a book left open doesn't run the battery down.
+- **Diagnostics can go to your collector.** If the server names an OpenTelemetry collector
+  (`bindery.clientTelemetryOtlp` in the chart, `docs/CLIENT-API.md` §3.1), the app sends it
+  OTLP logs as `service.name=bindery-ios` or `bindery-mac`, riding along with a sync: what
+  each stretch of reading took from the battery (iPhone and iPad), and what MetricKit reports
+  — a day's processor, screen, memory and network use, and crashes, hangs and runaway
+  processor use with the stack at fault. It carries a random install id and the device
+  model, never the token, the account, or anything about what is read. *Settings → Share
+  Diagnostics* turns it off and forgets what was noted.
 
 It reads EPUB 2 and 3, and nothing else, on purpose.
 
@@ -75,6 +85,7 @@ BinderyKit/                 A Swift package with no UI in it; `swift test` cover
   Highlights.swift               Highlights, and which chapter each is in by its words (§5.2)
   Zip.swift, XMLTree.swift, Epub.swift   EPUB parsing: spine, contents, locators
   Vault.swift                    The token (Keychain) and where files live
+  Diagnostics.swift              What the app notices about itself, and sending it as OTLP logs
   Handoff.swift                  bindery://pair and bindery://position links
 Bindery/                    The app
   Resources/marks.js             Finds and draws highlights; the same file as the Android app's
@@ -82,6 +93,7 @@ Bindery/                    The app
   Views/                         Reading Now, Library, Search, book page, pairing, settings
   Reader/                        The reader: a WKWebView per chapter, paginated by reader.js
   DownloadIsland.swift           Starts and updates the Live Activity (iOS)
+  Metrics.swift                  Takes MetricKit's reports
 BinderyWidgets/             The widget extension that draws the Live Activity
 Config/                     Info.plists and the Mac sandbox entitlements
 Tools/                      build.sh, the mock server, the icon generator
@@ -98,5 +110,9 @@ Some choices worth knowing:
 - **Plain HTTP is allowed** (`NSAllowsArbitraryLoads`), because a self-hosted server on a
   home network often has no certificate. Use HTTPS when the server is reachable from
   outside.
+- **Diagnostics are stamped with when they are sent**, and say when they happened in
+  `occurred_at`. Loki drops lines over an hour older than the newest in their stream, and
+  every device shares one; MetricKit's own reports are about the day before. In Grafana:
+  `{service_name="bindery-ios"} |= "reading"`, with the fields as structured metadata.
 - **The project file is written by hand** and uses folder references, so adding a Swift
   file to a folder is all it takes; there is no generator to run.

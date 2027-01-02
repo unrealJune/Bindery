@@ -279,7 +279,8 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
         }
     }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.flush() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { model.started() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.stopped() }
 
     // Immersive while reading; the bars come back with the controls.
     val window = activity?.window
@@ -295,10 +296,7 @@ private fun Reading(state: ReaderUi.Ready, settings: ReaderSettings, model: Read
         }
     }
 
-    DisposableEffect(controller, settings.keepScreenOn) {
-        controller.view.keepScreenOn = settings.keepScreenOn
-        onDispose { controller.view.keepScreenOn = false }
-    }
+    StayAwake(controller.view, settings.keepScreenOn, reading = Triple(place, chrome, unrolled))
 
     DisposableEffect(controller, settings.volumeKeys) {
         val main = activity as? MainActivity

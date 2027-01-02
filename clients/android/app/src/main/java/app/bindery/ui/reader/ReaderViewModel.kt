@@ -1,6 +1,7 @@
 package app.bindery.ui.reader
 
 import android.app.Application
+import android.os.Process
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -104,6 +105,8 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
     /** The book has followed the finger somewhere since it took hold. */
     private var previewed = false
     private var searching: Job? = null
+    /** The reading going on now, for the diagnostics: how long, and what it took from the battery. */
+    private var stretch: ReadingStretch? = null
 
     init {
         viewModelScope.launch { open() }
@@ -156,6 +159,7 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         // A report that only says "the chapter finished laying out" is not reading, and
         // must not stamp the position as newer than the one another device holds.
         if (byReader || moved) {
+            stretch?.touch(System.currentTimeMillis(), turned = turned || moved)
             moved = false
             remember(spineIndex, progression)
         }
@@ -430,6 +434,31 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
         graph.db.positions().upsert(row)
     }
 
+    /** The book is on the screen. */
+    fun started() {
+        if (stretch == null) stretch = ReadingStretch.begin(getApplication())
+    }
+
+    /** The book has left the screen: it was closed, the app was left, or the screen went off. */
+    fun stopped() {
+        endStretch()
+        flush()
+    }
+
+    private fun endStretch() {
+        val stretch = stretch ?: return
+        this.stretch = null
+        val context = getApplication<Application>()
+        val event = stretch.ended(
+            System.currentTimeMillis(), Power.now(context), Process.getElapsedCpuTime(),
+            "page_turn" to settings.value?.let { if (it.paginated) "slide" else "scroll" },
+            "theme" to settings.value?.theme?.name?.lowercase(),
+            "keep_screen_on" to settings.value?.keepScreenOn,
+            *ReadingStretch.surroundings(context),
+        ) ?: return
+        graph.scope.launch { graph.diagnostics.record(listOf(event)) }
+    }
+
     /** The reader is leaving — the screen, or the app. Save now and send it on its way. */
     fun flush() {
         saving?.cancel()
@@ -442,6 +471,7 @@ class ReaderViewModel(app: Application, saved: SavedStateHandle) : AndroidViewMo
     }
 
     override fun onCleared() {
+        endStretch()
         flush()
         epub?.close()
     }

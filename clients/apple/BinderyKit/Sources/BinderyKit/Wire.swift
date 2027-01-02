@@ -7,12 +7,15 @@ public struct SessionDTO: Codable, Sendable {
     public struct API: Codable, Sendable { public var version: String }
     public struct Server: Codable, Sendable { public var name: String; public var version: String }
     public struct Account: Codable, Sendable { public var displayName: String? }
+    /// Where the operator invites diagnostics to be sent (§3.1).
+    public struct Telemetry: Codable, Sendable { public var otlp: String? }
 
     public var api: API
     public var server: Server
     public var account: Account?
     public var device: DeviceDTO
     public var capabilities: [String]?
+    public var telemetry: Telemetry?
 }
 
 public struct DeviceDTO: Codable, Sendable {

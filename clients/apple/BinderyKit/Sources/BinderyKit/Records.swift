@@ -99,8 +99,24 @@ public struct SyncSettings: Codable, Sendable, Equatable {
     public var notifyUpdates = true
     /// Show downloads in the Dynamic Island and on the Lock Screen.
     public var liveActivity = true
+    /// Battery use, crashes and timings go to the collector the server names, if it names one.
+    public var shareDiagnostics = true
 
     public init() {}
+
+    /// Field by field, as `ReaderSettings` is and for the same reason: a setting an older
+    /// version did not save must not cost the person their shelf.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func value(_ key: CodingKeys, _ fallback: Bool) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: key)) ?? fallback }
+        let d = SyncSettings()
+        downloadAll = value(.downloadAll, d.downloadAll)
+        wifiOnly = value(.wifiOnly, d.wifiOnly)
+        backgroundRefresh = value(.backgroundRefresh, d.backgroundRefresh)
+        notifyUpdates = value(.notifyUpdates, d.notifyUpdates)
+        liveActivity = value(.liveActivity, d.liveActivity)
+        shareDiagnostics = value(.shareDiagnostics, d.shareDiagnostics)
+    }
 }
 
 public enum ReaderTheme: String, Codable, Sendable, CaseIterable { case system, light, sepia, dark, black }

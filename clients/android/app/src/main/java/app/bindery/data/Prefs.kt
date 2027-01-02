@@ -37,6 +37,8 @@ data class SyncSettings(
     /** Hours between background checks; 0 turns them off. */
     val intervalHours: Int = 6,
     val notifyUpdates: Boolean = true,
+    /** Battery use and crashes go to the collector the server names, if it names one. */
+    val shareDiagnostics: Boolean = true,
 )
 
 enum class ReaderTheme { SYSTEM, LIGHT, SEPIA, DARK, BLACK }
@@ -95,6 +97,7 @@ class Prefs(private val context: Context) {
             wifiOnly = p[WIFI_ONLY] ?: false,
             intervalHours = p[INTERVAL] ?: 6,
             notifyUpdates = p[NOTIFY] ?: true,
+            shareDiagnostics = p[DIAGNOSTICS] ?: true,
         )
     }.distinctUntilChanged()
 
@@ -177,6 +180,7 @@ class Prefs(private val context: Context) {
         it[WIFI_ONLY] = settings.wifiOnly
         it[INTERVAL] = settings.intervalHours
         it[NOTIFY] = settings.notifyUpdates
+        it[DIAGNOSTICS] = settings.shareDiagnostics
     }
 
     suspend fun update(settings: ReaderSettings) = context.store.edit {
@@ -218,6 +222,7 @@ class Prefs(private val context: Context) {
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val INTERVAL = intPreferencesKey("interval_hours")
         val NOTIFY = booleanPreferencesKey("notify_updates")
+        val DIAGNOSTICS = booleanPreferencesKey("share_diagnostics")
         val R_THEME = stringPreferencesKey("reader_theme")
         val R_FONT = stringPreferencesKey("reader_font")
         val R_SCALE = intPreferencesKey("reader_scale")

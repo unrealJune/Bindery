@@ -121,9 +121,8 @@ private struct ReaderContent: View {
                 .presentationDetents([.height(500), .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .height(500)))
         }
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = settings.keepScreenOn }
-        .onChange(of: settings.keepScreenOn) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onChange(of: settings.keepScreenOn, initial: true) { _, on in reader.awake.wanted = on }
+        .onDisappear { reader.awake.wanted = false }
         #else
         .navigationTitle(reader.title)
         .navigationSubtitle(reader.chapterTitle ?? "")

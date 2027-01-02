@@ -56,6 +56,12 @@ struct SettingsView: View {
                 Text("Keeping Up")
             }
 
+            Section {
+                Toggle("Share Diagnostics", systemImage: "waveform.path.ecg", isOn: $shelf.syncSettings.shareDiagnostics)
+            } footer: {
+                Text("Sends battery use, crashes and timings to the collector your server names, if it names one. Never what you read, or who you are.")
+            }
+
             Section("About") {
                 LabeledContent("Bindery", value: "Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–")")
                 LabeledContent("Client API", value: "\(BinderyAPI.supportedMajor)")
@@ -71,6 +77,7 @@ struct SettingsView: View {
         .onChange(of: shelf.syncSettings.notifyUpdates) { _, on in
             if on { model.askToNotify() }
         }
+        .onChange(of: shelf.syncSettings.shareDiagnostics) { _, on in model.diagnostics.enabled = on }
         .confirmationDialog("Unpair this device?", isPresented: $confirmingUnpair, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { model.unpair() }
             Button("Keep", role: .cancel) {}
