@@ -35,7 +35,15 @@ the web interface — so the same contract can carry a client on any other platf
   first-line indent, margins, justification and hyphenation, each with a way back to the
   book's own; nested contents and a search of the whole book; a quiet page count you can
   hold and slide through the book, with a way back to where you were; volume-key page
-  turns; keep-screen-on.
+  turns; a screen that stays on while you read, and may lock once no page has turned for
+  three minutes.
+- **Diagnostics can go to your collector.** If the server names an OpenTelemetry collector
+  (`bindery.clientTelemetryOtlp` in the chart, `docs/CLIENT-API.md` §3.1), the app sends it
+  OTLP logs as `service.name=bindery-android`, riding along with a sync: what each stretch of
+  reading took from the battery, crashes with their stack, and Android's own word on other
+  ways the app ended (not responding, out of memory, using too much). It carries a random
+  install id and the device model, never the token, the account, or anything about what is
+  read. *Settings → Share diagnostics* turns it off and forgets what was noted.
 
 It reads EPUB 2 and 3. It does not read PDF, CBZ, or anything else, on purpose.
 

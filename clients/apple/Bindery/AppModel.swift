@@ -13,6 +13,8 @@ final class AppModel {
 
     let shelf: Shelf
     let sync: SyncEngine
+    @ObservationIgnored let diagnostics: DiagnosticsLog
+    @ObservationIgnored private let metrics: Metrics
 
     /// A pairing link was opened; the person is asked before it is trusted.
     var pairRequest: PairRequest?
@@ -36,6 +38,9 @@ final class AppModel {
     init(shelf: Shelf = .standard()) {
         self.shelf = shelf
         self.sync = SyncEngine(shelf: shelf)
+        let diagnostics = DiagnosticsLog.standard(enabled: shelf.syncSettings.shareDiagnostics)
+        self.diagnostics = diagnostics
+        self.metrics = Metrics { events in Task { @MainActor in diagnostics.record(events) } }
 
         network.pathUpdateHandler = { [weak self] path in
             let metered = path.isExpensive || path.isConstrained
@@ -76,6 +81,15 @@ final class AppModel {
         guard shelf.pairing != nil else { return }
         let outcome = await sync.sync(onlyBook: onlyBook)
         if !active { await announce(outcome) }
+        // On its own: a slow collector must not keep "pull to refresh" turning.
+        if !outcome.failed { Task { await sendDiagnostics() } }
+    }
+
+    /// Rides along with a sync that got through: the network is up and already awake.
+    private func sendDiagnostics() async {
+        if shelf.syncSettings.wifiOnly, metered { return }
+        guard let api = shelf.api() else { return }
+        await diagnostics.send(asking: api)
     }
 
     func download(_ id: String) {
@@ -114,6 +128,7 @@ final class AppModel {
         let outcome = await sync.sync()
         shelf.flush()
         await announce(outcome)
+        if !outcome.failed { await sendDiagnostics() }
     }
 
     private func announce(_ outcome: SyncOutcome) async {
@@ -214,6 +229,8 @@ final class AppModel {
                     "Some highlights have not reached \(old.serverName) yet. Sync with it first, or unpair in Settings to leave them behind."
                 )
             }
+            // Noted under the old server's invitation, so not the new one's to have.
+            diagnostics.clear()
         }
 
         shelf.pair(server: api.base, token: token, session: session)
@@ -227,6 +244,7 @@ final class AppModel {
     func unpair() {
         reading = nil
         shelf.unpair()
+        diagnostics.clear()
         sync.clearError()
         scheduleBackgroundRefresh()
     }

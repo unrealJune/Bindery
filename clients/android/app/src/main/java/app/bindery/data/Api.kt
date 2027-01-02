@@ -26,8 +26,11 @@ data class SessionDto(
     val account: AccountDto = AccountDto(),
     val device: DeviceDto,
     val capabilities: List<String> = emptyList(),
+    val telemetry: TelemetryDto? = null,
 )
 
+/** Where the operator invites diagnostics to be sent (§3.1). */
+@Serializable data class TelemetryDto(val otlp: String? = null)
 @Serializable data class ApiDto(val version: String)
 @Serializable data class ServerDto(val name: String, val version: String)
 @Serializable data class AccountDto(val displayName: String? = null)

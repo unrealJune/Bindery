@@ -66,6 +66,10 @@ final class ReaderModel {
     /// Page turns since the last jump; after a few, the reader has stayed, and the way back goes.
     @ObservationIgnored private var turnsSinceJump = 0
     #if os(iOS)
+    /// The screen stays on while pages turn, not for as long as the book is open.
+    @ObservationIgnored let awake = StayAwake { UIApplication.shared.isIdleTimerDisabled = $0 }
+    /// The reading going on now, for the diagnostics: how long, and what it took from the battery.
+    @ObservationIgnored private var stretch: ReadingStretch?
     /// The paper the pages curl on, made when the curl is first wanted.
     @ObservationIgnored private var curlView: PageCurl?
     var curl: PageCurl {
@@ -82,11 +86,17 @@ final class ReaderModel {
 
         web.events.progress = { [weak self] in self?.onProgress($0, $1, $2, $3, $4) }
         web.events.edge = { [weak self] in self?.onEdge($0) }
-        web.events.tap = { [weak self] in withAnimation(.smooth(duration: 0.25)) { self?.chromeShown.toggle() } }
+        web.events.tap = { [weak self] in
+            self?.stillHere()
+            withAnimation(.smooth(duration: 0.25)) { self?.chromeShown.toggle() }
+        }
         web.events.internalLink = { [weak self] in self?.jump($0, 0, anchor: $1) }
         web.events.externalLink = { [weak self] in self?.openExternal($0) }
         web.events.ready = { [weak self] in self?.onReady() }
-        web.events.unrolled = { [weak self] in self?.unrolled = $0 }
+        web.events.unrolled = { [weak self] in
+            self?.stillHere()
+            self?.unrolled = $0
+        }
         web.events.lost = { [weak self] in self?.reopen() }
         web.events.highlight = { [weak self] in self?.editing = $0 }
         web.events.selection = { [weak self] in self?.highlight($0, $1, withNote: $2) }
@@ -120,6 +130,7 @@ final class ReaderModel {
         let start = app.shelf.position(bookID).map(opened.resolve) ?? (0, 0)
         place = Place(spineIndex: start.0, progression: start.1)
         phase = .ready
+        beginStretch()
 
         await placeHighlights()
 
@@ -150,15 +161,63 @@ final class ReaderModel {
     /// The app is in front again, perhaps hours later. The page must be there and hear
     /// touches: without it there is no way to the controls or out of the book.
     func returned() {
+        stillHere()
         guard away else { return }
         away = false
         guard begun, phase == .ready else { return }
+        beginStretch()
         Task {
             if await !web.answers(), !away { reopen() }
         }
     }
 
-    func left() { away = true }
+    func left() {
+        away = true
+        endStretch()
+    }
+
+    /// Someone is reading: the screen stays on a while longer.
+    private func stillHere(turned: Bool = false) {
+        #if os(iOS)
+        awake.touched()
+        stretch?.touch(turned: turned)
+        #endif
+    }
+
+    private func beginStretch() {
+        #if os(iOS)
+        guard stretch == nil, app.diagnostics.enabled else { return }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        stretch = ReadingStretch(power: Self.power)
+        #endif
+    }
+
+    private func endStretch() {
+        #if os(iOS)
+        guard let stretch else { return }
+        self.stretch = nil
+        let settings = app.shelf.readerSettings
+        let event = stretch.ended(power: Self.power, [
+            "page_turn": .string(settings.pageTurn.rawValue),
+            "theme": .string(settings.theme.rawValue),
+            "keep_screen_on": .bool(settings.keepScreenOn),
+            // The app's scene, not the page's: a book being closed has left the screen already.
+            "brightness": UIApplication.shared.connectedScenes.lazy.compactMap { $0 as? UIWindowScene }.first
+                .flatMap { .rounded($0.screen.brightness) },
+            "low_power": .bool(ProcessInfo.processInfo.isLowPowerModeEnabled),
+        ])
+        UIDevice.current.isBatteryMonitoringEnabled = false
+        app.diagnostics.record([event].compactMap(\.self))
+        #endif
+    }
+
+    #if os(iOS)
+    private static var power: ReadingStretch.Power? {
+        let device = UIDevice.current
+        guard device.batteryLevel >= 0 else { return nil }
+        return .init(percent: Int((device.batteryLevel * 100).rounded()), charging: device.batteryState != .unplugged)
+    }
+    #endif
 
     // ------------------------------------------------------------------ where
 
@@ -204,6 +263,7 @@ final class ReaderModel {
         // A report that only says "the chapter finished laying out" is not reading, and
         // must not stamp the position as newer than the one another device holds.
         if byReader || moved {
+            stillHere(turned: turned || moved)
             moved = false
             remember(spineIndex, progression)
         }
@@ -485,6 +545,7 @@ final class ReaderModel {
     }
 
     func close() {
+        endStretch()
         searchTask?.cancel()
         flush()
         #if os(iOS)

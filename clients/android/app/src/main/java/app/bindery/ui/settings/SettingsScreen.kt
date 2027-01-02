@@ -78,6 +78,7 @@ fun SettingsScreen(onBack: () -> Unit, onPair: () -> Unit, onUnpaired: () -> Uni
         onUpdate = { next ->
             scope.launch {
                 graph.prefs.update(next)
+                if (!next.shareDiagnostics && settings.shareDiagnostics) graph.diagnostics.clear()
                 // Asking for everything means everything: books passed over before are wanted now.
                 if (next.downloadAll && !settings.downloadAll) {
                     graph.db.books().wantAll()
@@ -92,6 +93,7 @@ fun SettingsScreen(onBack: () -> Unit, onPair: () -> Unit, onUnpaired: () -> Uni
             scope.launch {
                 SyncWorker.cancelAll(context)
                 graph.sync.unpair()
+                graph.diagnostics.clear()
                 onUnpaired()
             }
         },
@@ -226,6 +228,14 @@ fun SettingsContent(
                         trailing = { TextButton(onClick = onPair) { Text("Sign in") } },
                     )
                 }
+            }
+
+            ListGroup("Diagnostics") {
+                GroupToggle(
+                    0, 1, "Share diagnostics",
+                    "Battery use and crashes go to the collector your server names, if it names one. Never what you read, or who you are.",
+                    settings.shareDiagnostics,
+                ) { onUpdate(settings.copy(shareDiagnostics = it)) }
             }
 
             ListGroup("About") {

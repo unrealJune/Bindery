@@ -71,7 +71,9 @@ final class ReaderWeb: NSObject {
     private static var warm: WKWebView?
 
     /// Starts the web engine's processes before a book is opened. Launching them is the
-    /// slow part of showing a first page; a blank page pays for it ahead of time.
+    /// slow part of showing a first page; a blank page pays for it ahead of time. It is let
+    /// go once a chapter is up: kept, it is a whole process with nothing to show, and once
+    /// anything has read the screen through accessibility it never rests.
     static func prewarm() {
         guard warm == nil else { return }
         let view = WKWebView(frame: .zero)
@@ -373,6 +375,7 @@ final class ReaderWeb: NSObject {
                 loadedSettings = current
                 run("window.Bindery && Bindery.apply(\(current))")
             }
+            Self.warm = nil
             // Highlights that arrived while the chapter loaded.
             if (marks[spineIndex] ?? "[]") != loadedMarks { sendMarks() }
             events.ready()
